@@ -1,0 +1,44 @@
+{
+  "name": "bridge-eve",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "dev:hub": "eve dev --agent hub",
+    "dev:analyst": "eve dev --agent analyst",
+    "dev:verifier": "eve dev --agent verifier",
+    "build:eve": "(cd agents/hub && ../../node_modules/.bin/eve build) && (cd agents/analyst && ../../node_modules/.bin/eve build) && (cd agents/verifier && ../../node_modules/.bin/eve build)",
+    "build": "next build",
+    "start": "next start",
+    "deploy": "eve deploy",
+    "eval": "eve eval --agent hub",
+    "smoke:protocols": "node --experimental-strip-types scripts/smoke-protocols.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@vercel/blob": "^2.9.0",
+    "@vercel/connect": "2.9.2",
+    "ai": "^7.0.172",
+    "eve": "1.10.0",
+    "just-bash": "^3.6.2",
+    "lucide-react": "^1.89.0",
+    "next": "^16.5.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "26.x",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": "26.x"
+  }
+}

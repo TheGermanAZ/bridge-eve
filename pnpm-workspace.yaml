@@ -1,0 +1,10 @@
+minimumReleaseAge: 0
+minimumReleaseAgeStrict: true
+allowBuilds:
+  esbuild: true
+  sharp: false
+# just-bash's optional native codecs are not needed for the analyst's
+# python/js-exec sandbox (see node_modules/eve/docs/sandbox/just-bash.mdx).
+ignoredOptionalDependencies:
+  - "@mongodb-js/zstd"
+  - node-liblzma

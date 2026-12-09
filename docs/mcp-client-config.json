@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "bridge-eve-hub": {
+      "type": "http",
+      "url": "http://localhost:3000/eve/hub/v1/mcp"
+    },
+    "bridge-eve-hub-deployed": {
+      "type": "http",
+      "url": "https://bridge-eve.vercel.app/eve/hub/v1/mcp",
+      "headers": {
+        "Authorization": "Bearer ${VERCEL_OIDC_TOKEN}"
+      }
+    }
+  }
+}

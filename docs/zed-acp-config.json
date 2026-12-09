@@ -1,0 +1,24 @@
+{
+  "agent_servers": {
+    "bridge-eve-hub": {
+      "type": "custom",
+      "command": "pnpm",
+      "args": ["exec", "eve", "acp", "--agent", "hub"],
+      "env": {}
+    },
+    "bridge-eve-hub-deployed": {
+      "type": "custom",
+      "command": "pnpm",
+      "args": [
+        "exec",
+        "eve",
+        "acp",
+        "--url",
+        "https://bridge-eve.vercel.app/eve/hub"
+      ],
+      "env": {
+        "VERCEL_AUTOMATION_BYPASS_SECRET": ""
+      }
+    }
+  }
+}

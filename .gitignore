@@ -1,0 +1,14 @@
+node_modules
+.next
+.eve
+.data
+.turbo
+.output
+.vercel
+dist
+.env
+.env.*
+!.env.example
+coverage
+tsconfig.tsbuildinfo
+next-env.d.ts

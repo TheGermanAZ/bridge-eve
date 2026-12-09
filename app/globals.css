@@ -1,0 +1,121 @@
+@import "tailwindcss";
+
+/*
+ * Protocol Mesh Studio — dark, Geist-forward palette.
+ * One accent per protocol so badges, graph edges and hop pulses read as one system.
+ */
+@theme {
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-canvas: #050506;
+  --color-surface: #0b0b0d;
+  --color-raised: #111114;
+  --color-line: #1f1f24;
+  --color-line-strong: #2c2c33;
+  --color-ink: #ededef;
+  --color-muted: #8f8f99;
+  --color-faint: #5c5c66;
+
+  --color-p-web: #e5e7eb;
+  --color-p-a2a: #52a8ff;
+  --color-p-mcp: #bf7af0;
+  --color-p-acp: #f5a524;
+  --color-p-remote: #3ecf8e;
+
+  --color-ok: #3ecf8e;
+  --color-warn: #f5a524;
+  --color-bad: #ff6166;
+
+  --animate-pulse-ring: pulse-ring 1.6s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+  --animate-fade-in: fade-in 220ms ease-out both;
+  --animate-slide-in: slide-in 260ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  --animate-dash: dash-flow 1.2s linear infinite;
+
+  @keyframes pulse-ring {
+    0% {
+      transform: scale(1);
+      opacity: 0.55;
+    }
+    100% {
+      transform: scale(1.9);
+      opacity: 0;
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes slide-in {
+    from {
+      opacity: 0;
+      transform: translateX(16px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes dash-flow {
+    to {
+      stroke-dashoffset: -16;
+    }
+  }
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+}
+
+body {
+  font-family: var(--font-sans);
+  font-feature-settings: "ss01", "cv11";
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--color-p-a2a) 35%, transparent);
+}
+
+/* Quiet scrollbars inside panels. */
+.scroll-quiet {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+/* Faint dot grid behind the topology canvas. */
+.mesh-grid {
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    color-mix(in oklab, var(--color-ink) 9%, transparent) 1px,
+    transparent 0
+  );
+  background-size: 22px 22px;
+}
+
+.svg-node {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
