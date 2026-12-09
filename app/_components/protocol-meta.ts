@@ -42,7 +42,7 @@ export function protocolMeta(protocol: string): ProtocolMeta {
   return (
     (PROTOCOL_META as Record<string, ProtocolMeta | undefined>)[protocol] ?? {
       label: protocol,
-      color: "var(--color-muted)",
+      color: "var(--color-muted-foreground)",
       description: protocol,
     }
   );

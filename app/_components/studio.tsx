@@ -1,12 +1,16 @@
 "use client";
 
-import { Activity, Bot, Pause, Play, Plug, Radar, RefreshCw, Workflow } from "lucide-react";
+import { Activity, Bot, Pause, Play, Plug, Radar, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { Button } from "@/components/ui/button";
 import { BRIDGE_ROUTES, type ProtocolEnvelope, type ProtocolKind } from "@/lib/contracts";
 
+import { mountAgentBridge } from "../_lib/agent-bridge";
+import { buildMeshHealthSpec } from "../_lib/gen-ui";
 import { ConnectDrawer, type ConnectTab } from "./connect-drawer";
 import { EnvelopeStream } from "./envelope-stream";
+import { GenUiRenderer } from "./gen-ui-renderer";
 import { HubChat } from "./hub-chat";
 import { buildGraph } from "./mesh-graph";
 import { PeerRegistry, type PeerPreset } from "./peer-registry";
@@ -35,6 +39,9 @@ export function Studio({ initialSessionId }: { readonly initialSessionId?: strin
   const chatRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => setOrigin(window.location.origin), []);
+  // Lets an agent read and operate the studio's ui-sdk controls (protocol filter, connect tabs,
+  // peer cards) through `snapshot` / `act` / `query`, and over WebMCP where the browser has it.
+  useEffect(() => mountAgentBridge(), []);
 
   const enqueue = useCallback((envelopes: readonly ProtocolEnvelope[], replay = false) => {
     const stamp = Date.now();
@@ -63,6 +70,10 @@ export function Studio({ initialSessionId }: { readonly initialSessionId?: strin
   const mesh = useMesh(enqueue);
   const graph = useMemo(() => buildGraph(mesh.topology, mesh.peers), [mesh.topology, mesh.peers]);
   const peerTools = useMemo(() => mesh.peers.map((p) => p.generatedToolName), [mesh.peers]);
+  const healthSpec = useMemo(
+    () => buildMeshHealthSpec(mesh.topology, mesh.peers, mesh.envelopes, mesh.storageBackend),
+    [mesh.topology, mesh.peers, mesh.envelopes, mesh.storageBackend],
+  );
 
   const onPulseDone = useCallback((key: string) => {
     setPulses((cur) => cur.filter((p) => p.key !== key));
@@ -198,6 +209,13 @@ export function Studio({ initialSessionId }: { readonly initialSessionId?: strin
               />
             </Panel>
           </div>
+
+          <section aria-label="Mesh governance and protocol health" className="relative">
+            <span className="pointer-events-none absolute top-4 right-4 inline-flex items-center gap-1 font-mono text-[10.5px] text-faint">
+              <ShieldCheck className="size-3" /> @json-render/shadcn · live
+            </span>
+            <GenUiRenderer spec={healthSpec} />
+          </section>
         </div>
 
         <div ref={chatRef} className="min-w-0 scroll-mt-4 xl:sticky xl:top-4 xl:h-[calc(100dvh-7.5rem)]">
@@ -230,7 +248,7 @@ export function Studio({ initialSessionId }: { readonly initialSessionId?: strin
 }
 
 const CONNECTION_TONE: Record<MeshConnection, { label: string; dot: string; text: string }> = {
-  connecting: { label: "connecting", dot: "bg-faint animate-pulse", text: "text-muted" },
+  connecting: { label: "connecting", dot: "bg-faint animate-pulse", text: "text-muted-foreground" },
   live: { label: "mesh live", dot: "bg-ok", text: "text-ok" },
   degraded: { label: "degraded", dot: "bg-warn", text: "text-warn" },
   offline: { label: "hub offline", dot: "bg-bad", text: "text-bad" },
@@ -294,7 +312,7 @@ function Header({
         </span>
         {storageBackend ? (
           <span
-            className="rounded-full border border-line bg-surface px-2.5 py-1 font-mono text-muted"
+            className="rounded-full border border-line bg-surface px-2.5 py-1 font-mono text-muted-foreground"
             title="Where the hub persists peers and envelopes"
           >
             {storageBackend === "vercel-blob" ? "▲ vercel blob" : "local store"}
@@ -317,13 +335,9 @@ function Header({
         >
           <RefreshCw className={`size-3.5 ${spinning ? "animate-spin" : ""}`} />
         </IconButton>
-        <button
-          type="button"
-          onClick={onConnect}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink px-3 text-[12.5px] font-medium text-canvas transition hover:bg-white focus-visible:ring-2 focus-visible:ring-p-a2a/50 focus-visible:outline-none"
-        >
+        <Button type="button" onClick={onConnect} className="rounded-lg">
           <Plug className="size-3.5" /> Connect clients
-        </button>
+        </Button>
       </div>
     </header>
   );
@@ -333,18 +347,14 @@ function OfflineNotice({ error, onRetry }: { readonly error: string | null; read
   return (
     <div className="absolute bottom-9 left-1/2 z-20 w-[min(440px,calc(100%-24px))] -translate-x-1/2 animate-fade-in rounded-xl border border-bad/30 bg-surface/95 p-3 shadow-2xl backdrop-blur">
       <p className="text-[12.5px] font-medium text-ink">The hub's mesh routes aren't answering</p>
-      <p className="mt-0.5 text-[11.5px] text-muted">
+      <p className="mt-0.5 text-[11.5px] text-muted-foreground">
         Start the app with <code className="font-mono text-ink">pnpm dev</code> so <code className="font-mono">withEve</code>{" "}
         mounts <code className="font-mono">{BRIDGE_ROUTES.hubMeshTopology}</code>. Showing the expected workspace shape meanwhile.
       </p>
       {error ? <p className="mt-1 truncate font-mono text-[10.5px] text-bad">{error}</p> : null}
-      <button
-        type="button"
-        onClick={onRetry}
-        className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-line-strong px-2.5 py-1 text-[11.5px] text-ink transition hover:border-faint"
-      >
+      <Button type="button" variant="outline" size="sm" onClick={onRetry} className="mt-2">
         <RefreshCw className="size-3" /> Retry now
-      </button>
+      </Button>
     </div>
   );
 }

@@ -1,5 +1,10 @@
 "use client";
 
+import {
+  SegmentedControl,
+  SegmentedControlIndicator,
+  SegmentedControlItem,
+} from "@ui-sdk/react/segmented-control";
 import { ArrowUpRight, ChevronRight, Play, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -36,15 +41,14 @@ export function EnvelopeStream({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="scroll-quiet flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-3 py-2">
-        <FilterChip active={filter === null} onClick={() => onFilter(null)}>
-          all <span className="text-faint">{envelopes.length}</span>
-        </FilterChip>
-        {PROTOCOLS.map((p) => (
-          <FilterChip key={p} active={filter === p} onClick={() => onFilter(filter === p ? null : p)}>
-            {p} <span className="text-faint">{counts.get(p) ?? 0}</span>
-          </FilterChip>
-        ))}
+      <div className="scroll-quiet shrink-0 overflow-x-auto border-b border-line px-3 py-2">
+        <ProtocolFilter
+          value={filter}
+          onChange={onFilter}
+          total={envelopes.length}
+          counts={counts}
+          label="Filter envelopes by protocol"
+        />
       </div>
 
       <ol className="scroll-quiet min-h-0 flex-1 overflow-y-auto">
@@ -70,32 +74,67 @@ export function EnvelopeStream({
   );
 }
 
-function FilterChip({
-  active,
-  onClick,
-  children,
+export const PROTOCOL_FILTER_LABELS: Record<ProtocolKind, string> = {
+  web: "Web",
+  a2a: "A2A",
+  mcp: "MCP",
+  acp: "ACP",
+  "remote-eve": "Remote",
+};
+
+const FILTER_ORDER: readonly ProtocolKind[] = ["web", "a2a", "mcp", "acp", "remote-eve"];
+const ALL = "all";
+
+function asProtocol(value: string | null): ProtocolKind | null {
+  return value !== null && (PROTOCOLS as readonly string[]).includes(value) ? (value as ProtocolKind) : null;
+}
+
+/**
+ * One-of-six protocol filter (All, Web, A2A, MCP, ACP, Remote). A ui-sdk Segmented Control: a
+ * single tab stop, arrow keys between items, and an indicator that slides to the choice.
+ */
+export function ProtocolFilter({
+  value,
+  onChange,
+  label,
+  total,
+  counts,
 }: {
-  readonly active: boolean;
-  readonly onClick: () => void;
-  readonly children: React.ReactNode;
+  readonly value: ProtocolKind | null;
+  readonly onChange: (protocol: ProtocolKind | null) => void;
+  readonly label: string;
+  readonly total?: number;
+  readonly counts?: ReadonlyMap<ProtocolKind, number>;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={`shrink-0 rounded-md px-2 py-1 font-mono text-[11px] transition ${
-        active ? "bg-raised text-ink ring-1 ring-line-strong" : "text-muted hover:bg-raised/60 hover:text-ink"
-      }`}
+    <SegmentedControl
+      aria-label={label}
+      value={value ?? ALL}
+      onValueChange={(next) => onChange(asProtocol(next))}
+      className="relative isolate inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-line bg-canvas p-0.5"
     >
-      {children}
-    </button>
+      <SegmentedControlIndicator className="absolute top-(--segmented-control-indicator-top) left-(--segmented-control-indicator-left) -z-10 h-(--segmented-control-indicator-height) w-(--segmented-control-indicator-width) rounded-md bg-raised ring-1 ring-line-strong transition-[left,width] duration-200 not-data-visible:hidden data-[activation-direction=none]:transition-none" />
+      {[ALL, ...FILTER_ORDER].map((item) => {
+        const protocol = asProtocol(item);
+        const count = protocol ? (counts?.get(protocol) ?? 0) : total;
+        return (
+          <SegmentedControlItem
+            key={item}
+            value={item}
+            className="shrink-0 rounded-md px-2 py-1 font-mono text-[11px] text-muted-foreground transition-colors outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-ring/50 data-checked:text-ink"
+          >
+            {protocol ? PROTOCOL_FILTER_LABELS[protocol] : "All"}
+            {count !== undefined ? <span className="ml-1 text-faint">{count}</span> : null}
+          </SegmentedControlItem>
+        );
+      })}
+    </SegmentedControl>
   );
 }
 
 function latencyTone(ms: number): string {
   if (ms < 250) return "text-ok";
-  if (ms < 1500) return "text-muted";
+  if (ms < 1500) return "text-muted-foreground";
   if (ms < 5000) return "text-warn";
   return "text-bad";
 }
@@ -142,9 +181,9 @@ function EnvelopeRow({
               </span>
             ) : null}
           </div>
-          <p className="mt-1 truncate text-[12px] text-muted">{envelope.summary}</p>
+          <p className="mt-1 truncate text-[12px] text-muted-foreground">{envelope.summary}</p>
           <div className="mt-1 flex min-w-0 items-center gap-2 font-mono text-[10.5px] text-faint">
-            <span className="truncate text-muted/80">{envelope.method}</span>
+            <span className="truncate text-muted-foreground/80">{envelope.method}</span>
             <span>·</span>
             <span
               className="inline-flex min-w-0 items-center gap-1"
@@ -180,7 +219,7 @@ function EnvelopeRow({
             <button
               type="button"
               onClick={onReplay}
-              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-raised px-2 py-1 text-[11px] text-muted transition hover:border-line-strong hover:text-ink"
+              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-raised px-2 py-1 text-[11px] text-muted-foreground transition hover:border-line-strong hover:text-ink"
             >
               <Play className="size-3" /> Replay hop on graph
             </button>

@@ -1,4 +1,11 @@
+@import "@ui-sdk/core/layer.css";
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "streamdown/styles.css";
+@source "../node_modules/streamdown/dist/*.js";
+@source "../node_modules/@streamdown/code/dist/*.js";
+@source "../node_modules/@streamdown/mermaid/dist/*.js";
+@source "../node_modules/@json-render/shadcn/dist";
 
 /*
  * Protocol Mesh Studio — dark, Geist-forward palette.
@@ -14,7 +21,8 @@
   --color-line: #1f1f24;
   --color-line-strong: #2c2c33;
   --color-ink: #ededef;
-  --color-muted: #8f8f99;
+  /* Secondary text. Kept as its own token so `--color-muted` can be shadcn's dark surface. */
+  --color-ink-muted: #8f8f99;
   --color-faint: #5c5c66;
 
   --color-p-web: #e5e7eb;
@@ -71,6 +79,73 @@
 
 :root {
   color-scheme: dark;
+}
+
+/*
+ * shadcn variables, pinned to the bridge-eve dark palette. The app is dark-only,
+ * so :root and .dark carry the same values.
+ * `bg-muted` is a dark surface (shadcn + @json-render/shadcn expect that); secondary text is
+ * `text-muted-foreground` (or `text-ink-muted`), both #8f8f99.
+ */
+:root,
+.dark {
+  --radius: 0.5rem;
+  --background: #050506; /* canvas */
+  --foreground: #ededef; /* ink */
+  --card: #0b0b0d; /* surface */
+  --card-foreground: #ededef;
+  --popover: #111114; /* raised */
+  --popover-foreground: #ededef;
+  --primary: #ededef;
+  --primary-foreground: #050506;
+  --secondary: #111114;
+  --secondary-foreground: #ededef;
+  --muted: #111114;
+  --muted-foreground: #8f8f99; /* muted */
+  --accent: #1f1f24;
+  --accent-foreground: #ededef;
+  --destructive: #ff6166; /* bad */
+  --destructive-foreground: #050506;
+  --border: #1f1f24; /* line */
+  --input: #2c2c33; /* line-strong */
+  --ring: #52a8ff; /* p-a2a */
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
+/* shadcn base: Tailwind v4's bare `border` is currentColor; shadcn (and @json-render/shadcn) expect the theme border. */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop {
+    border-color: var(--color-border);
+  }
 }
 
 html,

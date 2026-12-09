@@ -35,9 +35,9 @@ const STATUS_TONE: Record<string, { color: string; label: string }> = {
 };
 
 export function StatusBadge({ status }: { readonly status: string }) {
-  const tone = STATUS_TONE[status] ?? { color: "var(--color-muted)", label: status };
+  const tone = STATUS_TONE[status] ?? { color: "var(--color-muted-foreground)", label: status };
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-raised px-1.5 py-0.5 text-[11px] text-muted">
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-raised px-1.5 py-0.5 text-[11px] text-muted-foreground">
       <span className="relative flex size-1.5">
         {status === "online" || status === "awaiting_approval" ? (
           <span
@@ -56,10 +56,13 @@ export function CopyButton({
   value,
   label = "Copy",
   className = "",
+  onCopied,
 }: {
   readonly value: string;
   readonly label?: string;
   readonly className?: string;
+  /** Runs after a successful copy, e.g. to record an analytics event. */
+  readonly onCopied?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -80,9 +83,10 @@ export function CopyButton({
       area.remove();
     }
     setCopied(true);
+    onCopied?.();
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setCopied(false), 1400);
-  }, [value]);
+  }, [value, onCopied]);
 
   return (
     <button
@@ -90,7 +94,7 @@ export function CopyButton({
       onClick={() => void copy()}
       aria-label={copied ? "Copied" : label || "Copy"}
       title={label || "Copy"}
-      className={`inline-flex items-center gap-1.5 rounded-md border border-line bg-raised px-2 py-1 text-[11px] text-muted transition hover:border-line-strong hover:text-ink focus-visible:ring-2 focus-visible:ring-p-a2a/50 focus-visible:outline-none ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-md border border-line bg-raised px-2 py-1 text-[11px] text-muted-foreground transition hover:border-line-strong hover:text-ink focus-visible:ring-2 focus-visible:ring-p-a2a/50 focus-visible:outline-none ${className}`}
     >
       {copied ? <Check className="size-3 text-ok" /> : <Copy className="size-3" />}
       {label ? (copied ? "Copied" : label) : null}
@@ -103,7 +107,7 @@ export function JsonView({ value, maxHeight = "18rem" }: { readonly value: unkno
   return (
     <div className="relative">
       <pre
-        className="scroll-quiet overflow-auto rounded-lg border border-line bg-canvas p-3 font-mono text-[11.5px] leading-relaxed text-muted"
+        className="scroll-quiet overflow-auto rounded-lg border border-line bg-canvas p-3 font-mono text-[11.5px] leading-relaxed text-muted-foreground"
         style={{ maxHeight }}
       >
         <code>{text}</code>
@@ -141,7 +145,7 @@ export function Panel({
       className={`flex min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-[0_1px_0_0_rgba(255,255,255,0.03)_inset] ${className}`}
     >
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-4">
-        {icon ? <span className="text-muted">{icon}</span> : null}
+        {icon ? <span className="text-muted-foreground">{icon}</span> : null}
         <h2 className="text-[13px] font-medium tracking-tight text-ink">{title}</h2>
         <div className="ml-auto flex items-center gap-1.5">{actions}</div>
       </header>
@@ -176,7 +180,7 @@ export function IconButton({
       aria-label={label}
       onClick={onClick}
       disabled={disabled}
-      className={`inline-flex size-7 items-center justify-center rounded-md border border-line bg-raised text-muted transition focus-visible:ring-2 focus-visible:ring-p-a2a/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${toneClass}`}
+      className={`inline-flex size-7 items-center justify-center rounded-md border border-line bg-raised text-muted-foreground transition focus-visible:ring-2 focus-visible:ring-p-a2a/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${toneClass}`}
     >
       {children}
     </button>

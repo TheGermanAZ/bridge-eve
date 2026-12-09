@@ -1,14 +1,18 @@
 "use client";
 
-import { Effect, Schema } from "effect";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
+import { track } from "@vercel/analytics";
+import { Effect, Option, Schema } from "effect";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   BRIDGE_ROUTES,
   EnvelopesResponseSchema,
   MeshTopologySchema,
   PeersResponseSchema,
+  RegisterPeerResponseSchema,
   type MeshTopology,
+  type PeersResponse,
   type ProtocolEnvelope,
   type RegisteredPeer,
   type RegisterPeerRequest,
@@ -35,11 +39,19 @@ export interface MeshActions {
 }
 
 const POLL_MS = 3000;
+const NO_PEERS: readonly RegisteredPeer[] = [];
+
+export const MESH_KEYS = {
+  all: ["mesh"],
+  topology: ["mesh", "topology"],
+  peers: ["mesh", "peers"],
+  envelopes: ["mesh", "envelopes"],
+} as const satisfies Record<string, QueryKey>;
 
 /**
  * GETs a mesh route and decodes the body with the route's Effect `Schema` (the same one the hub
  * uses), so a malformed or version-skewed payload surfaces as a readable error instead of a
- * broken render.
+ * broken render. TanStack Query passes `signal`, so an unmounted or superseded poll aborts.
  */
 async function getJson<S extends Schema.Codec<any, any, never, never>>(
   url: string,
@@ -85,152 +97,171 @@ function byNewest(a: ProtocolEnvelope, b: ProtocolEnvelope): number {
   return Date.parse(b.timestamp) - Date.parse(a.timestamp);
 }
 
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+const decodeRegisterResponse = Schema.decodeUnknownOption(RegisterPeerResponseSchema);
+
 /**
- * Polls the hub's mesh routes (topology, peers, envelopes) and reports envelopes it has not seen
- * before to `onNewEnvelopes`, oldest first, so the graph can animate hops in arrival order. The
- * first successful load only seeds the seen-set; history does not replay as a burst of hops.
+ * Polls the hub's mesh routes (topology, peers, envelopes) through TanStack Query and reports
+ * envelopes it has not seen before to `onNewEnvelopes`, oldest first, so the graph can animate
+ * hops in arrival order. The first successful load only seeds the seen-set; history does not
+ * replay as a burst of hops.
  */
 export function useMesh(onNewEnvelopes: (envelopes: readonly ProtocolEnvelope[]) => void): MeshState & MeshActions {
-  const [state, setState] = useState<MeshState>({
-    topology: null,
-    peers: [],
-    envelopes: [],
-    storageBackend: null,
-    connection: "connecting",
-    lastError: null,
-    lastSyncedAt: null,
-  });
+  const queryClient = useQueryClient();
   const [envelopesPaused, setEnvelopesPaused] = useState(false);
 
+  const topologyQuery = useQuery({
+    queryKey: MESH_KEYS.topology,
+    queryFn: ({ signal }) => getJson(BRIDGE_ROUTES.hubMeshTopology, MeshTopologySchema, signal),
+    refetchInterval: POLL_MS,
+  });
+  const peersQuery = useQuery({
+    queryKey: MESH_KEYS.peers,
+    queryFn: ({ signal }) => getJson(BRIDGE_ROUTES.hubMeshPeers, PeersResponseSchema, signal),
+    refetchInterval: POLL_MS,
+  });
+  const envelopesQuery = useQuery({
+    queryKey: MESH_KEYS.envelopes,
+    queryFn: ({ signal }) => getJson(BRIDGE_ROUTES.hubMeshEnvelopes, EnvelopesResponseSchema, signal),
+    enabled: !envelopesPaused,
+    refetchInterval: envelopesPaused ? false : POLL_MS,
+  });
+
+  // Arrival-order hop pulses. Structural sharing keeps `data` referentially stable when a poll
+  // returns the same list, so this only runs when the envelope list actually changed.
   const seen = useRef<Set<string> | null>(null);
   const listener = useRef(onNewEnvelopes);
-  const pausedRef = useRef(envelopesPaused);
   useEffect(() => {
     listener.current = onNewEnvelopes;
-    pausedRef.current = envelopesPaused;
   });
-  const inflight = useRef<AbortController | null>(null);
-
-  const load = useCallback(async () => {
-    inflight.current?.abort();
-    const controller = new AbortController();
-    inflight.current = controller;
-    const { signal } = controller;
-
-    const [topology, peers, envelopes] = await Promise.allSettled([
-      getJson(BRIDGE_ROUTES.hubMeshTopology, MeshTopologySchema, signal),
-      getJson(BRIDGE_ROUTES.hubMeshPeers, PeersResponseSchema, signal),
-      pausedRef.current
-        ? Promise.reject(new DOMException("paused", "AbortError"))
-        : getJson(BRIDGE_ROUTES.hubMeshEnvelopes, EnvelopesResponseSchema, signal),
-    ]);
-    if (signal.aborted) return;
-
-    const failures = [topology, peers, envelopes]
-      .filter((r): r is PromiseRejectedResult => r.status === "rejected")
-      .map((r) => r.reason)
-      .filter((reason) => !(reason instanceof DOMException && reason.name === "AbortError"));
-    const okCount = [topology, peers, envelopes].filter((r) => r.status === "fulfilled").length;
-
-    let fresh: ProtocolEnvelope[] = [];
-    if (envelopes.status === "fulfilled") {
-      const list = [...(envelopes.value.envelopes ?? [])];
-      if (seen.current === null) {
-        seen.current = new Set(list.map((e) => e.envelopeId));
-      } else {
-        fresh = list.filter((e) => !seen.current!.has(e.envelopeId)).sort((a, b) => -byNewest(a, b));
-        for (const e of fresh) seen.current.add(e.envelopeId);
-      }
-    }
-
-    setState((prev) => {
-      const nextTopology = topology.status === "fulfilled" ? topology.value : prev.topology;
-      const nextPeers =
-        peers.status === "fulfilled"
-          ? peers.value.peers ?? []
-          : topology.status === "fulfilled"
-            ? topology.value.peers ?? prev.peers
-            : prev.peers;
-      const nextEnvelopes =
-        envelopes.status === "fulfilled" ? [...(envelopes.value.envelopes ?? [])].sort(byNewest) : prev.envelopes;
-      const backend =
-        (peers.status === "fulfilled" && peers.value.storageBackend) ||
-        (topology.status === "fulfilled" && topology.value.storageBackend) ||
-        (envelopes.status === "fulfilled" && envelopes.value.storageBackend) ||
-        prev.storageBackend;
-      const connection: MeshConnection =
-        failures.length === 0 ? "live" : okCount > 0 ? "degraded" : "offline";
-      return {
-        topology: nextTopology,
-        peers: nextPeers,
-        envelopes: nextEnvelopes,
-        storageBackend: backend,
-        connection,
-        lastError: failures.length > 0 ? String(failures[0] instanceof Error ? failures[0].message : failures[0]) : null,
-        lastSyncedAt: okCount > 0 ? Date.now() : prev.lastSyncedAt,
-      };
-    });
-
-    if (fresh.length > 0) listener.current(fresh);
-  }, []);
-
+  const envelopeData = envelopesQuery.data;
   useEffect(() => {
-    void load();
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, POLL_MS);
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void load();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      clearInterval(id);
-      document.removeEventListener("visibilitychange", onVisible);
-      inflight.current?.abort();
-    };
-  }, [load]);
+    if (!envelopeData) return;
+    const list = envelopeData.envelopes ?? [];
+    if (seen.current === null) {
+      seen.current = new Set(list.map((e) => e.envelopeId));
+      return;
+    }
+    const known = seen.current;
+    const fresh = list.filter((e) => !known.has(e.envelopeId)).sort((a, b) => -byNewest(a, b));
+    for (const e of fresh) known.add(e.envelopeId);
+    if (fresh.length > 0) listener.current(fresh);
+  }, [envelopeData]);
+
+  const envelopes = useMemo(() => [...(envelopeData?.envelopes ?? [])].sort(byNewest), [envelopeData]);
+
+  const topology = topologyQuery.data ?? null;
+  const peers = peersQuery.data?.peers ?? topology?.peers ?? NO_PEERS;
+  const storageBackend =
+    peersQuery.data?.storageBackend || topology?.storageBackend || envelopeData?.storageBackend || null;
+
+  // A paused envelope query is idle, not failing; leave it out of the connection verdict.
+  const tracked = envelopesPaused ? [topologyQuery, peersQuery] : [topologyQuery, peersQuery, envelopesQuery];
+  const failures = tracked.filter((q) => q.isError);
+  const okCount = tracked.filter((q) => q.data !== undefined && !q.isError).length;
+  const anySettled = tracked.some((q) => q.data !== undefined || q.isError);
+  const connection: MeshConnection = !anySettled
+    ? "connecting"
+    : failures.length === 0
+      ? "live"
+      : okCount > 0
+        ? "degraded"
+        : "offline";
+  const lastError = failures.length > 0 ? messageOf(failures[0]!.error) : null;
+  const syncedAt = Math.max(topologyQuery.dataUpdatedAt, peersQuery.dataUpdatedAt, envelopesQuery.dataUpdatedAt);
+
+  const refresh = useCallback(() => queryClient.invalidateQueries({ queryKey: MESH_KEYS.all }), [queryClient]);
+
+  const registerMutation = useMutation({
+    mutationFn: async (request: RegisterPeerRequest) => {
+      const response = await fetch(BRIDGE_ROUTES.hubMeshPeers, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(request),
+      });
+      if (!response.ok) throw new Error(await describeFailure(response));
+      return decodeRegisterResponse(await response.json().catch(() => null));
+    },
+    onSuccess: (decoded, request) => {
+      if (Option.isSome(decoded)) {
+        const { peer, probed } = decoded.value;
+        // Show the peer before the refetch lands, replacing any older entry for the slug.
+        queryClient.setQueryData<PeersResponse>(MESH_KEYS.peers, (old) =>
+          old ? { ...old, peers: [...old.peers.filter((p) => p.slug !== peer.slug), peer] } : old,
+        );
+        track("peer_registered", { slug: peer.slug, protocol: peer.protocol, status: peer.status, probed });
+      } else {
+        track("peer_registered", { slug: request.slug ?? null, probed: false });
+      }
+      return queryClient.invalidateQueries({ queryKey: MESH_KEYS.all });
+    },
+  });
+
+  const removeMutation = useMutation({
+    mutationFn: async (slug: string) => {
+      const response = await fetch(`${BRIDGE_ROUTES.hubMeshPeers}?slug=${encodeURIComponent(slug)}`, {
+        method: "DELETE",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ slug }),
+      });
+      if (!response.ok) throw new Error(await describeFailure(response));
+    },
+    // Optimistically drop the peer so the graph reacts before the next poll; roll back on failure.
+    onMutate: async (slug) => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: MESH_KEYS.peers }),
+        queryClient.cancelQueries({ queryKey: MESH_KEYS.topology }),
+      ]);
+      const previousPeers = queryClient.getQueryData<PeersResponse>(MESH_KEYS.peers);
+      const previousTopology = queryClient.getQueryData<MeshTopology>(MESH_KEYS.topology);
+      queryClient.setQueryData<PeersResponse>(MESH_KEYS.peers, (old) =>
+        old ? { ...old, peers: old.peers.filter((p) => p.slug !== slug) } : old,
+      );
+      queryClient.setQueryData<MeshTopology>(MESH_KEYS.topology, (old) =>
+        old ? { ...old, peers: old.peers.filter((p) => p.slug !== slug) } : old,
+      );
+      return { previousPeers, previousTopology };
+    },
+    onError: (_error, _slug, context) => {
+      if (context?.previousPeers) queryClient.setQueryData(MESH_KEYS.peers, context.previousPeers);
+      if (context?.previousTopology) queryClient.setQueryData(MESH_KEYS.topology, context.previousTopology);
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: MESH_KEYS.all }),
+  });
+
+  const { mutateAsync: register } = registerMutation;
+  const { mutateAsync: remove } = removeMutation;
 
   const registerPeer = useCallback(
-    async (request: RegisterPeerRequest) => {
-      try {
-        const response = await fetch(BRIDGE_ROUTES.hubMeshPeers, {
-          method: "POST",
-          headers: { "content-type": "application/json", accept: "application/json" },
-          body: JSON.stringify(request),
-        });
-        if (!response.ok) return { ok: false as const, error: await describeFailure(response) };
-        await load();
-        return { ok: true as const };
-      } catch (error) {
-        return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
-      }
-    },
-    [load],
+    (request: RegisterPeerRequest) =>
+      register(request).then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error: messageOf(error) }),
+      ),
+    [register],
   );
 
   const removePeer = useCallback(
-    async (slug: string) => {
-      try {
-        const response = await fetch(`${BRIDGE_ROUTES.hubMeshPeers}?slug=${encodeURIComponent(slug)}`, {
-          method: "DELETE",
-          headers: { "content-type": "application/json", accept: "application/json" },
-          body: JSON.stringify({ slug }),
-        });
-        if (!response.ok) return { ok: false as const, error: await describeFailure(response) };
-        // Optimistically drop it so the graph reacts before the next poll.
-        setState((prev) => ({ ...prev, peers: prev.peers.filter((p) => p.slug !== slug) }));
-        await load();
-        return { ok: true as const };
-      } catch (error) {
-        return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
-      }
-    },
-    [load],
+    (slug: string) =>
+      remove(slug).then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error: messageOf(error) }),
+      ),
+    [remove],
   );
 
   return {
-    ...state,
-    refresh: load,
+    topology,
+    peers,
+    envelopes,
+    storageBackend,
+    connection,
+    lastError,
+    lastSyncedAt: syncedAt > 0 ? syncedAt : null,
+    refresh,
     registerPeer,
     removePeer,
     envelopesPaused,

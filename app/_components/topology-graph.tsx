@@ -371,7 +371,7 @@ function NodeCard({
         {label}
       </text>
       {node.h > 44 ? (
-        <text x={x + (isHub ? 46 : 38)} y={node.y + 13} className="fill-muted font-mono text-[9.5px]">
+        <text x={x + (isHub ? 46 : 38)} y={node.y + 13} className="fill-muted-foreground font-mono text-[9.5px]">
           {subtitle}
         </text>
       ) : null}
@@ -496,7 +496,7 @@ function NodeInspector({
           <ProtocolBadge key={p} protocol={p} size="xs" />
         ))}
       </div>
-      <p className="mt-2 text-[11.5px] text-muted">
+      <p className="mt-2 text-[11.5px] text-muted-foreground">
         {links.length} link{links.length === 1 ? "" : "s"}:{" "}
         {links
           .map((e) => (e.from === node.id ? `→ ${graph.byId.get(e.to)?.label}` : `← ${graph.byId.get(e.from)?.label}`))

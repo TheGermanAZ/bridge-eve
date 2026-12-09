@@ -228,6 +228,24 @@ Then point Zed at the deployment (`bridge-eve-hub-deployed` in `docs/zed-acp-con
 
 ---
 
+## Frontend stack
+
+The Protocol Mesh dashboard (`app/`) is a Next.js app that deploys with the agents as one project.
+
+| Concern | Implementation |
+| --- | --- |
+| Data fetching | TanStack Query in `app/_components/use-mesh.ts`. Hop diffing uses a `seen` set in arrival order, and peer mutations are optimistic. Every `/mesh/*` response is decoded with the same Effect `Schema` the hub encodes with. |
+| Components | 12 `shadcn/ui` primitives and 9 AI Elements: `Conversation`, `Message`, `Reasoning`, `Tool`, `Confirmation`, `Suggestions`, `Task`, `CodeBlock`, `Shimmer`. |
+| Markdown | `Streamdown` with `@streamdown/code` and `@streamdown/mermaid`. |
+| UI SDK | `@ui-sdk/react` `Drawer`, `Tabs`, `SegmentedControl`, and `Collapsible`, plus the singleton WebMCP `agent-bridge.ts`. |
+| Generative UI | `@json-render/shadcn` renders the Mesh Governance & Protocol Health Card. Inline ```` ```json-render ```` fences render the same way. |
+| Analytics | `@vercel/analytics` events `peer_registered` and `protocol_connect_copied`, plus `@vercel/speed-insights`. |
+
+**Test totals:** 101 Vitest tests across 4 test files, including `tests/frontend-ui.test.ts`.
+
+**Podman hosts:** prefix local `eve` commands with `EVE_DOCKER_PATH=/nonexistent/docker` (`eve build`,
+`eve eval`, `eve info`), and for `pnpm smoke:protocols` too, since it runs `eve acp --help`.
+
 ## Repository layout
 
 ```text

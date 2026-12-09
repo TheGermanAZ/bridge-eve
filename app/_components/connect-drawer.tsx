@@ -1,8 +1,12 @@
 "use client";
 
+import { Drawer, DrawerBackdrop, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from "@ui-sdk/react/drawer";
+import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
+import { track } from "@vercel/analytics";
 import { Braces, Network, SquareTerminal, X } from "lucide-react";
-import { useEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
+import { CodeBlock, CodeBlockCopyButton } from "@/components/ai-elements/code-block";
 import { BRIDGE_ROUTES } from "@/lib/contracts";
 
 import { CopyButton, ProtocolBadge } from "./ui";
@@ -13,6 +17,7 @@ interface Snippet {
   readonly title: string;
   readonly hint: string;
   readonly code: string;
+  readonly language: string;
 }
 
 function snippetsFor(tab: ConnectTab, origin: string): readonly Snippet[] {
@@ -27,6 +32,7 @@ function snippetsFor(tab: ConnectTab, origin: string): readonly Snippet[] {
         {
           title: "Zed · Agent Settings → External Agents",
           hint: "Zed launches `eve acp` as a stdio subprocess and bridges ACP onto the hub's HTTP API. Open the bridge-eve root as the Zed workspace.",
+          language: "json",
           code: JSON.stringify(
             {
               agent_servers: {
@@ -45,6 +51,7 @@ function snippetsFor(tab: ConnectTab, origin: string): readonly Snippet[] {
         {
           title: "Headless smoke test",
           hint: "acpx starts the ACP process itself, so don't run `eve acp` separately.",
+          language: "bash",
           code: `npx acpx@latest --agent 'pnpm exec eve acp --url ${hubBase}' exec 'Discover registered A2A capabilities'`,
         },
       ];
@@ -53,11 +60,13 @@ function snippetsFor(tab: ConnectTab, origin: string): readonly Snippet[] {
         {
           title: "Claude Code",
           hint: "The hub publishes agent_start / agent_get / agent_update / agent_cancel over Streamable HTTP.",
+          language: "bash",
           code: `claude mcp add --transport http bridge-eve-hub ${mcpUrl}`,
         },
         {
           title: "Cursor · .cursor/mcp.json",
           hint: "Any Streamable HTTP MCP client works the same way.",
+          language: "json",
           code: JSON.stringify({ mcpServers: { "bridge-eve-hub": { url: mcpUrl } } }, null, 2),
         },
       ];
@@ -66,11 +75,13 @@ function snippetsFor(tab: ConnectTab, origin: string): readonly Snippet[] {
         {
           title: "Agent Card discovery",
           hint: "A2A clients discover the hub's skills and JSON-RPC endpoint from its public card.",
+          language: "bash",
           code: `curl -s ${cardUrl} | jq '{name, url, skills: [.skills[].id]}'`,
         },
         {
           title: "A2A v1.0 SendMessage",
           hint: "Requests must carry `a2a-version: 1.0`. The hub forwards the verified OIDC principal on every downstream hop.",
+          language: "bash",
           code: `curl ${a2aUrl} \\
   -H "content-type: application/json" \\
   -H "a2a-version: 1.0" \\
@@ -91,6 +102,7 @@ function snippetsFor(tab: ConnectTab, origin: string): readonly Snippet[] {
         {
           title: "@a2a-js/sdk",
           hint: "The official SDK resolves the card from the origin.",
+          language: "ts",
           code: `import { ClientFactory } from "@a2a-js/sdk/client";
 
 const client = await new ClientFactory().createFromUrl("${origin}");`,
@@ -105,6 +117,14 @@ const TABS: readonly { id: ConnectTab; label: string; icon: ReactNode; endpoint:
   { id: "a2a", label: "A2A Agent Card", icon: <Network className="size-3.5" />, endpoint: BRIDGE_ROUTES.hubA2A },
 ];
 
+function isConnectTab(value: string | null): value is ConnectTab {
+  return value === "acp" || value === "mcp" || value === "a2a";
+}
+
+/**
+ * Right-hand sheet with copy-ready client config for the hub's three front doors. The ui-sdk
+ * Drawer owns focus trapping, Escape, outside presses and swipe-to-dismiss; Tabs owns arrow keys.
+ */
 export function ConnectDrawer({
   open,
   tab,
@@ -118,104 +138,89 @@ export function ConnectDrawer({
   readonly onTab: (tab: ConnectTab) => void;
   readonly onClose: () => void;
 }) {
-  const panel = useRef<HTMLDivElement>(null);
-  const opener = useRef<Element | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    opener.current = document.activeElement;
-    panel.current?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      if (opener.current instanceof HTMLElement) opener.current.focus();
-    };
-  }, [open, onClose]);
-
-  if (!open) return null;
-  const active = TABS.find((t) => t.id === tab)!;
-  const snippets = snippetsFor(tab, origin);
+  const copied = (protocol: ConnectTab, snippet: string) =>
+    track("protocol_connect_copied", { protocol, snippet });
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
-      <button
-        type="button"
-        aria-label="Close connect drawer"
-        onClick={onClose}
-        className="absolute inset-0 animate-fade-in bg-black/60 backdrop-blur-[2px]"
-      />
-      <div
-        ref={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="connect-title"
-        tabIndex={-1}
-        className="relative flex h-full w-full max-w-[560px] animate-slide-in flex-col border-l border-line-strong bg-surface shadow-2xl outline-none"
+    <Drawer
+      side="right"
+      open={open}
+      onOpenChange={(next) => {
+        // The page's agent bridge can open the drawer too; keep the studio's state in step.
+        if (next) onTab(tab);
+        else onClose();
+      }}
+    >
+      <DrawerBackdrop className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
+      <DrawerContent
+        initialFocus="content"
+        className="relative ml-auto flex h-full w-full max-w-[560px] flex-col border-l border-line-strong bg-surface text-foreground shadow-2xl outline-none after:absolute after:inset-y-0 after:left-full after:w-24 after:bg-surface after:content-['']"
       >
         <header className="flex items-start gap-3 border-b border-line px-5 py-4">
           <div>
-            <h2 id="connect-title" className="text-[15px] font-semibold tracking-tight">
-              Connect a client to the hub
-            </h2>
-            <p className="mt-0.5 text-[12px] text-muted">
+            <DrawerTitle className="text-[15px] font-semibold tracking-tight">Connect a client to the hub</DrawerTitle>
+            <DrawerDescription className="mt-0.5 text-[12px] text-muted-foreground">
               Same coordinator, three front doors. Every call shows up in the envelope stream.
-            </p>
+            </DrawerDescription>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
+          <DrawerClose
             aria-label="Close"
             className="ml-auto rounded-md p-1.5 text-faint transition hover:bg-raised hover:text-ink"
           >
             <X className="size-4" />
-          </button>
+          </DrawerClose>
         </header>
 
-        <nav className="flex gap-1 border-b border-line px-3 py-2" role="tablist">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.id}
-              onClick={() => onTab(t.id)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] transition ${
-                tab === t.id ? "bg-raised text-ink ring-1 ring-line-strong" : "text-muted hover:text-ink"
-              }`}
-            >
-              {t.icon}
-              {t.label}
-            </button>
-          ))}
-        </nav>
+        <Tabs
+          value={tab}
+          onValueChange={(value) => {
+            if (isConnectTab(value)) onTab(value);
+          }}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <TabsList aria-label="Client protocol" className="relative flex gap-1 border-b border-line px-3 py-2">
+            <TabsIndicator className="absolute top-(--active-tab-top) left-(--active-tab-left) z-0 h-(--active-tab-height) w-(--active-tab-width) rounded-md bg-raised ring-1 ring-line-strong transition-[left,width] duration-200 not-data-visible:hidden" />
+            {TABS.map((t) => (
+              <TabsTab
+                key={t.id}
+                value={t.id}
+                className="relative z-10 inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] text-muted-foreground transition outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-ring/50 data-selected:text-ink"
+              >
+                {t.icon}
+                {t.label}
+              </TabsTab>
+            ))}
+          </TabsList>
 
-        <div className="scroll-quiet min-h-0 flex-1 space-y-5 overflow-y-auto p-5" role="tabpanel">
-          <div className="flex items-center gap-2 rounded-lg border border-line bg-canvas px-3 py-2">
-            <ProtocolBadge protocol={tab} />
-            <code className="truncate font-mono text-[12px] text-muted">{active.endpoint}</code>
-            {active.endpoint.startsWith("/") ? (
-              <CopyButton value={`${origin}${active.endpoint}`} label="Copy URL" className="ml-auto" />
-            ) : null}
-          </div>
-          {snippets.map((snippet) => (
-            <section key={snippet.title}>
-              <div className="mb-1.5 flex items-end gap-2">
-                <div className="min-w-0">
-                  <h3 className="text-[12.5px] font-medium text-ink">{snippet.title}</h3>
-                  <p className="text-[11.5px] leading-relaxed text-faint">{snippet.hint}</p>
-                </div>
-                <CopyButton value={snippet.code} className="ml-auto shrink-0" />
+          {TABS.map((t) => (
+            <TabsPanel key={t.id} value={t.id} className="scroll-quiet min-h-0 flex-1 space-y-5 overflow-y-auto p-5 outline-none">
+              <div className="flex items-center gap-2 rounded-lg border border-line bg-canvas px-3 py-2">
+                <ProtocolBadge protocol={t.id} />
+                <code className="truncate font-mono text-[12px] text-muted-foreground">{t.endpoint}</code>
+                {t.endpoint.startsWith("/") ? (
+                  <CopyButton
+                    value={`${origin}${t.endpoint}`}
+                    label="Copy URL"
+                    className="ml-auto"
+                    onCopied={() => copied(t.id, "endpoint")}
+                  />
+                ) : null}
               </div>
-              <pre className="scroll-quiet overflow-x-auto rounded-lg border border-line bg-canvas p-3 font-mono text-[11.5px] leading-relaxed text-ink/90">
-                <code>{snippet.code}</code>
-              </pre>
-            </section>
+              {snippetsFor(t.id, origin).map((snippet) => (
+                <section key={snippet.title}>
+                  <div className="mb-1.5 min-w-0">
+                    <h3 className="text-[12.5px] font-medium text-ink">{snippet.title}</h3>
+                    <p className="text-[11.5px] leading-relaxed text-faint">{snippet.hint}</p>
+                  </div>
+                  <CodeBlock code={snippet.code} language={snippet.language}>
+                    <CodeBlockCopyButton onCopy={() => copied(t.id, snippet.title)} />
+                  </CodeBlock>
+                </section>
+              ))}
+            </TabsPanel>
           ))}
-        </div>
-      </div>
-    </div>
+        </Tabs>
+      </DrawerContent>
+    </Drawer>
   );
 }

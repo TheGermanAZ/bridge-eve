@@ -24,6 +24,8 @@
     "app/**/*.ts",
     "app/**/*.tsx",
     "lib/**/*.ts",
+    "components/**/*.ts",
+    "components/**/*.tsx",
     "agents/**/*.ts",
     "scripts/**/*.ts",
     "tests/**/*.ts",
