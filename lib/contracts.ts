@@ -1,3 +1,13 @@
+import { Schema } from "effect";
+
+/**
+ * The mesh's wire contracts, shared by the hub's channel routes, agent tools, hooks, tests, and
+ * the dashboard's Client Components. Each contract is an Effect `Schema` plus its inferred type,
+ * so server code and the browser decode identical shapes.
+ *
+ * Browser-safe on purpose: this module imports only `effect`'s `Schema` and never `node:*`.
+ */
+
 export const BRIDGE_ROUTES = {
   hubMeshPeers: "/eve/hub/v1/mesh/peers",
   hubMeshTopology: "/eve/hub/v1/mesh/topology",
@@ -8,89 +18,153 @@ export const BRIDGE_ROUTES = {
   verifierA2A: "/eve/verifier/v1/a2a",
 } as const;
 
-export type ProtocolKind = "web" | "a2a" | "mcp" | "acp" | "remote-eve";
+/** A string with at least one character. */
+const NonEmpty = Schema.String.check(Schema.isMinLength(1));
 
-export interface A2AAgentSkill {
-  readonly id: string;
-  readonly name: string;
-  readonly description?: string;
-  readonly tags?: readonly string[];
-}
+export const ProtocolKindSchema = Schema.Literals(["web", "a2a", "mcp", "acp", "remote-eve"]);
+export type ProtocolKind = typeof ProtocolKindSchema.Type;
 
-export interface A2AAgentCard {
-  readonly name: string;
-  readonly description?: string;
-  readonly url: string;
-  readonly version?: string;
-  readonly skills: readonly A2AAgentSkill[];
-  readonly capabilities?: Record<string, unknown>;
-}
+export const StorageBackendSchema = Schema.Literals(["vercel-blob", "local"]);
+export type StorageBackend = typeof StorageBackendSchema.Type;
 
-export interface RegisteredPeer {
-  readonly slug: string;
-  readonly name: string;
-  readonly cardUrl: string;
-  readonly rpcUrl: string;
-  readonly protocol: "a2a" | "remote-eve";
-  readonly status: "online" | "unreachable" | "local-built-in";
-  readonly card: A2AAgentCard;
-  readonly generatedToolName: string;
-  readonly registeredAt: string;
-  readonly lastProbedAt: string;
-}
+export const PeerStatusSchema = Schema.Literals(["online", "unreachable", "local-built-in"]);
+export type PeerStatus = typeof PeerStatusSchema.Type;
 
-export interface ProtocolEnvelope {
-  readonly envelopeId: string;
-  readonly timestamp: string;
-  readonly protocol: ProtocolKind;
-  readonly source: string;
-  readonly target: string;
-  readonly method: string;
-  readonly principalId: string;
-  readonly forwardedPrincipal: boolean;
-  readonly latencyMs: number;
-  readonly status: "ok" | "awaiting_approval" | "error";
-  readonly summary: string;
-  readonly payloadPreview?: Record<string, unknown>;
-  readonly isSample?: boolean;
-}
+export const A2AAgentSkillSchema = Schema.Struct({
+  id: NonEmpty,
+  name: NonEmpty,
+  description: Schema.optionalKey(Schema.String),
+  tags: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type A2AAgentSkill = typeof A2AAgentSkillSchema.Type;
 
-export interface TopologyNode {
-  readonly id: string;
-  readonly label: string;
-  readonly kind: "client" | "hub" | "workspace-agent" | "external-a2a";
-  readonly protocols: readonly ProtocolKind[];
-  readonly status: "online" | "unreachable" | "local-built-in";
-}
+/** The normalized card the mesh stores; see `normalizeAgentCard` for the raw A2A wire shapes. */
+export const A2AAgentCardSchema = Schema.Struct({
+  name: NonEmpty,
+  description: Schema.optionalKey(Schema.String),
+  url: NonEmpty,
+  version: Schema.optionalKey(Schema.String),
+  skills: Schema.Array(A2AAgentSkillSchema),
+  capabilities: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type A2AAgentCard = typeof A2AAgentCardSchema.Type;
 
-export interface TopologyEdge {
-  readonly from: string;
-  readonly to: string;
-  readonly protocol: ProtocolKind;
-  readonly label: string;
-  readonly active: boolean;
-}
+export const RegisteredPeerSchema = Schema.Struct({
+  slug: NonEmpty,
+  name: NonEmpty,
+  cardUrl: Schema.String,
+  rpcUrl: NonEmpty,
+  protocol: Schema.Literals(["a2a", "remote-eve"]),
+  status: PeerStatusSchema,
+  card: A2AAgentCardSchema,
+  generatedToolName: NonEmpty,
+  registeredAt: Schema.String,
+  lastProbedAt: Schema.String,
+});
+export type RegisteredPeer = typeof RegisteredPeerSchema.Type;
 
-export interface MeshTopology {
-  readonly storageBackend: "vercel-blob" | "local";
-  readonly updatedAt: string;
-  readonly nodes: readonly TopologyNode[];
-  readonly edges: readonly TopologyEdge[];
-  readonly peers: readonly RegisteredPeer[];
-}
+export const EnvelopeStatusSchema = Schema.Literals(["ok", "awaiting_approval", "error"]);
+export type EnvelopeStatus = typeof EnvelopeStatusSchema.Type;
 
-export interface RegisterPeerRequest {
-  readonly slug?: string;
-  readonly url: string;
-  readonly name?: string;
-}
+export const ProtocolEnvelopeSchema = Schema.Struct({
+  envelopeId: NonEmpty,
+  timestamp: Schema.String,
+  protocol: ProtocolKindSchema,
+  source: Schema.String,
+  target: Schema.String,
+  method: Schema.String,
+  principalId: Schema.String,
+  forwardedPrincipal: Schema.Boolean,
+  latencyMs: Schema.Finite,
+  status: EnvelopeStatusSchema,
+  summary: Schema.String,
+  payloadPreview: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  isSample: Schema.optionalKey(Schema.Boolean),
+});
+export type ProtocolEnvelope = typeof ProtocolEnvelopeSchema.Type;
 
-export interface PeersResponse {
-  readonly storageBackend: "vercel-blob" | "local";
-  readonly peers: readonly RegisteredPeer[];
-}
+export const TopologyNodeKindSchema = Schema.Literals(["client", "hub", "workspace-agent", "external-a2a"]);
+export type TopologyNodeKind = typeof TopologyNodeKindSchema.Type;
 
-export interface EnvelopesResponse {
-  readonly storageBackend: "vercel-blob" | "local";
-  readonly envelopes: readonly ProtocolEnvelope[];
-}
+export const TopologyNodeSchema = Schema.Struct({
+  id: NonEmpty,
+  label: Schema.String,
+  kind: TopologyNodeKindSchema,
+  protocols: Schema.Array(ProtocolKindSchema),
+  status: PeerStatusSchema,
+});
+export type TopologyNode = typeof TopologyNodeSchema.Type;
+
+export const TopologyEdgeSchema = Schema.Struct({
+  from: NonEmpty,
+  to: NonEmpty,
+  protocol: ProtocolKindSchema,
+  label: Schema.String,
+  active: Schema.Boolean,
+});
+export type TopologyEdge = typeof TopologyEdgeSchema.Type;
+
+export const MeshTopologySchema = Schema.Struct({
+  storageBackend: StorageBackendSchema,
+  updatedAt: Schema.String,
+  nodes: Schema.Array(TopologyNodeSchema),
+  edges: Schema.Array(TopologyEdgeSchema),
+  peers: Schema.Array(RegisteredPeerSchema),
+});
+export type MeshTopology = typeof MeshTopologySchema.Type;
+
+// ---------------------------------------------------------------------------------------------
+// API DTOs for /eve/hub/v1/mesh/*
+// ---------------------------------------------------------------------------------------------
+
+/** `POST /eve/hub/v1/mesh/peers` body. */
+export const RegisterPeerRequestSchema = Schema.Struct({
+  slug: Schema.optionalKey(Schema.String),
+  url: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+});
+export type RegisterPeerRequest = typeof RegisterPeerRequestSchema.Type;
+
+/** `DELETE /eve/hub/v1/mesh/peers` body (the slug may also come as `?slug=`). */
+export const RemovePeerRequestSchema = Schema.Struct({
+  slug: Schema.optionalKey(Schema.String),
+});
+export type RemovePeerRequest = typeof RemovePeerRequestSchema.Type;
+
+/** `GET /eve/hub/v1/mesh/peers`. */
+export const PeersResponseSchema = Schema.Struct({
+  storageBackend: StorageBackendSchema,
+  peers: Schema.Array(RegisteredPeerSchema),
+});
+export type PeersResponse = typeof PeersResponseSchema.Type;
+
+/** `GET /eve/hub/v1/mesh/envelopes`. */
+export const EnvelopesResponseSchema = Schema.Struct({
+  storageBackend: StorageBackendSchema,
+  envelopes: Schema.Array(ProtocolEnvelopeSchema),
+});
+export type EnvelopesResponse = typeof EnvelopesResponseSchema.Type;
+
+/** `POST /eve/hub/v1/mesh/peers` success. */
+export const RegisterPeerResponseSchema = Schema.Struct({
+  ok: Schema.Literal(true),
+  storageBackend: StorageBackendSchema,
+  peer: RegisteredPeerSchema,
+  probed: Schema.Boolean,
+});
+export type RegisterPeerResponse = typeof RegisterPeerResponseSchema.Type;
+
+/** `DELETE /eve/hub/v1/mesh/peers` success. */
+export const RemovePeerResponseSchema = Schema.Struct({
+  ok: Schema.Literal(true),
+  storageBackend: StorageBackendSchema,
+  slug: Schema.String,
+});
+export type RemovePeerResponse = typeof RemovePeerResponseSchema.Type;
+
+/** Every mesh route's failure body. */
+export const MeshErrorResponseSchema = Schema.Struct({
+  ok: Schema.Literal(false),
+  error: Schema.String,
+});
+export type MeshErrorResponse = typeof MeshErrorResponseSchema.Type;

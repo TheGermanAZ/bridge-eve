@@ -2,7 +2,7 @@
 
 **A cross-protocol federation hub for eve agents.** One `hub` agent takes work from the web dashboard, from Zed over **ACP**, and from Claude Code or Cursor over **MCP**. It fans that work out to two workspace specialists (`analyst`, `verifier`) and to any external **A2A v1.0** agent you register at runtime. The hub plans multi-agent work as one **Code Mode** program. A person approves (`ctx.ask`) every hand-off that leaves the workspace, and the **Protocol Mesh** UI shows each JSON-RPC hop as it happens.
 
-Built on [eve](https://www.npmjs.com/package/eve) 1.10 and Vercel: Functions, Workflow, Blob, AI Gateway, OIDC, and Agent Runs.
+Built on [eve](https://www.npmjs.com/package/eve) 1.10, [Effect](https://effect.website) 4 (`effect@4.2.1`), and Vercel: Functions, Workflow, Blob, AI Gateway, OIDC, and Agent Runs.
 
 ---
 
@@ -49,9 +49,36 @@ How one request flows:
 1. **Ingress.** The same hub session API serves every surface: eve HTTP for the web, `eve acp` for Zed, `mcpChannel` for MCP clients, and `a2aChannel` for A2A callers. Every channel declares `auth` explicitly, with `vercelOidc()` in production and `localDev()` on loopback.
 2. **Plan.** `auto()` routes each turn through AI Gateway, sending simple routing to `openai/gpt-6-luna` and multi-hop plans to `anthropic/claude-opus-5.5`. For multi-agent work the model writes one **Code Mode** program, `workflow({ js })`, that calls `tools.analyst` and `tools.verifier` in parallel inside QuickJS. Only the compact result returns to the model context.
 3. **Workspace hops.** `analyst` and `verifier` are `defineWorkspaceAgent` peers. On Vercel they are called with the hub's OIDC token and `forwardPrincipal: true`, so they act as the original caller. Their `trustedForwarders` policy admits only the hub.
-4. **Dynamic federation.** `POST /eve/hub/v1/mesh/peers` with any A2A URL fetches the peer's Agent Card, normalizes it (`parseAgentCard`), and stores it in Vercel Blob. On the next turn, `defineDynamic` gives the hub a typed `a2a_<slug>` tool for that peer. No redeploy is needed.
+4. **Dynamic federation.** `POST /eve/hub/v1/mesh/peers` with any A2A URL fetches the peer's Agent Card, normalizes it with Effect `Schema` (`normalizeAgentCardEffect`), and stores it in Vercel Blob. On the next turn, `defineDynamic` gives the hub a typed `a2a_<slug>` tool for that peer. No redeploy is needed.
 5. **Governance.** Anything that carries internal data goes through `governed_federation`, a durable `"use workflow"` tool. It records an `awaiting_approval` envelope and parks on `ctx.ask` with zero compute while waiting. It sends the A2A v1.0 `SendMessage` only after a person approves. A denial is recorded too, and nothing leaves the workspace. External peers never receive the caller's identity.
 6. **Observability.** Hooks and instrumentation append a `ProtocolEnvelope` to the mesh store for each hop. The Protocol Mesh UI renders them over `GET /eve/hub/v1/mesh/{topology,envelopes}`.
+
+---
+
+## Effect v4 architecture
+
+The shared libraries, agent tools, channel, hook, and dashboard hook are written with Effect 4 (`effect@4.2.1`). There is no `zod`: every tool input and wire contract is an Effect `Schema`.
+
+| Effect primitive | Where | What it does |
+| --- | --- | --- |
+| **`Schema`** | `lib/contracts.ts` | One schema per contract (`ProtocolKindSchema`, `A2AAgentSkillSchema`, `A2AAgentCardSchema`, `RegisteredPeerSchema`, `ProtocolEnvelopeSchema`, `TopologyNodeSchema`, `TopologyEdgeSchema`, `MeshTopologySchema`, and the `/mesh/*` request and response DTOs), with each TS type inferred from its schema. The module imports only `effect`, so Client Components and the server share the same schemas |
+| **`toEveSchema`** | `lib/effect-schema.ts` | `Schema.toStandardJSONSchemaV1(Schema.toStandardSchemaV1(schema))`: eve validates tool input through Standard Schema and shows the model the derived JSON Schema. Used by `a2a_<slug>` tools, `governed_federation`, and `policy_check` (`withDecodingDefaultKey` defaults, `Schema.Finite`/`Schema.Int` numbers, `isMinLength`/`isMaxLength` bounds) |
+| **`Data.TaggedError`** | `lib/errors.ts` | `AgentCardDecodeError`, `PeerNotFoundError`, `PeerUnreachableError`, `A2ARpcError`, `PolicyRejectedError`, `MeshStorageError`. Promise facades still throw `AgentCardError` / `A2ACallError` for existing callers |
+| **`effect/http` `HttpClient`** | `lib/a2a-helpers.ts`, `channels/mesh.ts` | `sendA2AMessageEffect` posts the JSON-RPC `SendMessage` through whatever `HttpClient` is in context: `FetchHttpClient.layer` in production, a mock layer in tests. Agent Card probes use the same client. The module has no `node:*` imports |
+| **`Schedule` + `Effect.retry` / `Effect.timeout`** | `lib/a2a-helpers.ts`, `lib/mesh-store.ts` | A2A sends: a 15 s per-attempt timeout, and two retries (`Schedule.exponential("200 millis")` ∩ `Schedule.recurs(2)`) only for refused connections and 429/502/503/504, so a peer is never sent the same message twice after a timeout. Blob reads and writes: `Schedule.exponential("100 millis")` ∩ `Schedule.recurs(2)` |
+| **`Context.Service` + `Layer`** | `lib/mesh-store.ts` | `DocumentBackendService` (`VercelBlobMeshBackendLive` or `LocalFsMeshBackendLive`) under `MeshStoreService` (`MeshStoreLive`), assembled by `MeshStoreLayer(kind)` |
+| **`Config` / `Redacted`** | `lib/mesh-store.ts`, `agents/hub/agent/lib/workspace-transport.ts` | `Config.Redacted("BLOB_READ_WRITE_TOKEN")` picks the backend and is unwrapped only at the Blob SDK call. Workspace transport URLs come from `Config`. `lib/config.ts` (`withCurrentEnv`) reads the environment fresh on each lookup, because Effect's default provider keeps the first snapshot for the life of the process |
+| **`Semaphore`** | `lib/mesh-store.ts` | One permit per document serializes read-modify-write cycles. The local backend also locks each file while it writes to a temp file and `rename`s it into place |
+| **`Graph.directed`** | `lib/mesh-store.ts` | `buildTopologyGraph()` models clients → hub → peers as a directed graph. Edges with an unknown endpoint are dropped and reported. `reachableFrom()` / `delegationTargets()` answer reachability with `Graph.bfs`. `getTopology()` emits nodes and edges from the graph |
+| **`ManagedRuntime`** | `lib/mesh-store.ts` | `createMeshStore()` / `meshStore()` keep their Promise API: each wraps one `ManagedRuntime` over `MeshStoreLayer` |
+| **`Effect.withSpan`** | everywhere | `bridge.a2a.sendMessage`, `bridge.blob.read`/`write`, `bridge.local.*`, `bridge.mesh.*`, `bridge.hub.dynamicA2A`, `bridge.governed.*`, `bridge.verifier.policyCheck`, `bridge.hook.recordEnvelope` |
+| **`Match`** | `lib/a2a-helpers.ts`, `hooks/envelope-capture.ts` | Exhaustive retry classification over the tagged send errors; mapping a channel kind to its inbound protocol |
+
+**Runtime boundaries.**
+
+- The `"use workflow"` driver in `governed_federation.ts` stays deterministic. It never runs an Effect or imports `node:*`. Each `"use step"` function dynamically imports `effect`, `lib/mesh-store`, and `lib/a2a-helpers`, then runs its Effect program, so the workflow bundle never contains Node-only code.
+- The delegate step turns every failure into a value, so a failed send never makes the workflow retry the step (a retry could deliver the approved message twice).
+- `app/_components/use-mesh.ts` decodes every `/mesh/*` response with the same `Schema` the hub encodes with. A skewed payload shows up as a readable error, not a broken render.
 
 ---
 
@@ -63,7 +90,7 @@ How one request flows:
 | **Vercel Workflow** | Durable sessions. `governed_federation` parks on `ctx.ask` across restarts and redeploys, and Code Mode programs resume after approvals | `agents/hub/agent/tools/governed_federation.ts`, `tools/workflow.ts` |
 | **AI Gateway** | `auto()` model routing (`typesafe-ai/jev`) across OpenAI and Anthropic with a Sonnet fallback. Specialists use fixed Gateway models | `agents/*/agent/agent.ts` |
 | **Vercel OIDC** | Channel auth (`vercelOidc()`), hub → specialist workspace transport, and pinned forwarder trust (`BRIDGE_HUB_OIDC_SUBJECT`) | `channels/*.ts`, `agents/*/agent/lib/trust-hub.ts` |
-| **Vercel Blob** | Mesh registry (peers, envelopes, topology) when `BLOB_READ_WRITE_TOKEN` is set. Falls back to `.data/bridge-eve/` locally | `lib/mesh-store.ts` |
+| **Vercel Blob** | Mesh registry (peers, envelopes, topology) when `BLOB_READ_WRITE_TOKEN` is set (`VercelBlobMeshBackendLive`: `Config.Redacted` token, private blobs, retried and traced). Falls back to `.data/bridge-eve/` locally (`LocalFsMeshBackendLive`) | `lib/mesh-store.ts` |
 | **Observability → Agent Runs** | Traces of every hub, analyst, and verifier session, plus custom federation spans | `agents/hub/agent/instrumentation/federation.ts` |
 | **Deployment Protection** | Bypass for automation (`VERCEL_AUTOMATION_BYPASS_SECRET`) for `eve acp --url`, `eve eval --url`, and the smoke script | `docs/`, `scripts/smoke-protocols.ts` |
 
@@ -117,7 +144,10 @@ curl http://localhost:3000/eve/hub/v1/mesh/topology | jq '.nodes[] | {id, kind, 
 
 | Command | What it checks | Needs keys? |
 | --- | --- | --- |
-| `pnpm test` | Vitest: Agent Card parsing and validation, slug and tool-name rules, the A2A `SendMessage` envelope, mesh-store peer upsert/removal and concurrent writes, envelope recording, topology graph | No |
+| `pnpm typecheck` | `tsc --noEmit` (TypeScript 7) across app, lib, agents, scripts, and tests | No |
+| `pnpm test` | Vitest with `@effect/vitest` (`it.effect` / `it.live`): Agent Card normalization (Effect `Schema`, tagged errors), slug and tool-name rules, the A2A `SendMessage` envelope through a mocked `HttpClient` layer (retry, no-retry, and timeout classification), Schema contracts and the `toEveSchema` bridge, `MeshStoreService` over local, in-memory, and failing `DocumentBackendService` layers, `Semaphore`-guarded concurrent writes, and the `Graph.directed` topology | No |
+| `pnpm build` / `pnpm run build:eve` | `next build` for the dashboard and workspace mounts; `eve build` for hub, analyst, and verifier | No |
+| `pnpm exec eve info --agent <hub\|analyst\|verifier>` | Discovery diagnostics and compiled tool schemas for one agent | No |
 | `pnpm exec eve eval --agent hub` | Hub evals (below). Starts its own local hub server | No |
 | `pnpm smoke:protocols` | Client configs, `eve acp --help`, hub channel declarations | No |
 | `pnpm smoke:protocols --acp-handshake` | Spawns `eve acp --agent hub` and checks the ACP `initialize` reply and stdout framing | No |
@@ -135,6 +165,8 @@ The hub evals in `agents/hub/evals/bridge.eval.ts` are deterministic, and the `o
 | `bridge/0005` | offline, code-mode | A `mockModel`-scripted DAG over a peer tool synthesized from a raw Agent Card: analyst ∥ verifier → `governed_federation` → approve → exactly one A2A v1.0 `SendMessage` (checked byte for byte) → merged reply |
 | `bridge/0006` | offline, code-mode | The same DAG denied: nothing is sent, and a refused-hand-off envelope is recorded |
 | `bridge/0007` | live | A real hub turn must park on `ctx.ask` before external delegation. Skipped unless the hub runs on a `mockModel` or `BRIDGE_EVE_LIVE_EVALS=1` (it needs AI Gateway credentials and `allowToolStubs` on the hub's eve channel) |
+
+> On hosts with Podman instead of Docker, prefix local `eve` commands with `EVE_DOCKER_PATH=/nonexistent/docker` (for example `EVE_DOCKER_PATH=/nonexistent/docker pnpm exec eve eval --agent hub`) so eve skips its container probe.
 
 > `eve eval` and a standalone `eve dev --agent hub` run the hub alone, without the `vercel dev` workspace transport. Until the subagents fall back to a local transport, point them at any URL (the offline evals never call them): `BRIDGE_ANALYST_URL=http://127.0.0.1:3000/eve/analyst BRIDGE_VERIFIER_URL=http://127.0.0.1:3000/eve/verifier pnpm exec eve eval --agent hub`.
 
@@ -206,8 +238,9 @@ agents/
   analyst/agent/    quantitative specialist (just-bash Python/JS), A2A card, trusts the hub as forwarder
   verifier/agent/   policy specialist (policy_check), A2A card, trusts the hub as forwarder
 app/                Protocol Mesh dashboard (Next.js)
-lib/                contracts.ts · a2a-helpers.ts · mesh-store.ts
+lib/                contracts.ts (Effect Schema) · effect-schema.ts (toEveSchema) · errors.ts (tagged errors)
+                    a2a-helpers.ts (Schema + effect/http) · mesh-store.ts (services, layers, Graph) · config.ts
 docs/               zed-acp-config.json · mcp-client-config.json
 scripts/            smoke-protocols.ts
-tests/              Vitest unit suite
+tests/              Vitest + @effect/vitest unit suite
 ```

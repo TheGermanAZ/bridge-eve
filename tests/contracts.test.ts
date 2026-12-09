@@ -1,7 +1,19 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { BRIDGE_ROUTES } from "../lib/contracts";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Schema } from "effect";
+import {
+  BRIDGE_ROUTES,
+  EnvelopesResponseSchema,
+  MeshTopologySchema,
+  PeersResponseSchema,
+  ProtocolEnvelopeSchema,
+  RegisterPeerRequestSchema,
+  RegisteredPeerSchema,
+} from "../lib/contracts";
+import { toEveSchema } from "../lib/effect-schema";
+import { seedPeers, sampleEnvelopes } from "../lib/mesh-store";
+import { makeEnvelope, makePeer } from "./fixtures";
 
 const ROOT = join(import.meta.dirname, "..");
 
@@ -33,5 +45,52 @@ describe("client configs in docs/", () => {
       expect(server.type).toBe("http");
       expect(new URL(server.url).pathname).toBe(BRIDGE_ROUTES.hubMcp);
     }
+  });
+});
+
+describe("Effect Schema contracts", () => {
+  it.effect("decodes fixtures, seeds, and samples without changing them", () =>
+    Effect.gen(function* () {
+      const peer = makePeer("acme-research");
+      expect(yield* Schema.decodeUnknownEffect(RegisteredPeerSchema)(peer)).toEqual(peer);
+      const envelope = makeEnvelope({ payloadPreview: { tool: "x" }, isSample: false });
+      expect(yield* Schema.decodeUnknownEffect(ProtocolEnvelopeSchema)(envelope)).toEqual(envelope);
+      const peers = { storageBackend: "local", peers: seedPeers(0) };
+      expect(yield* Schema.decodeUnknownEffect(PeersResponseSchema)(peers)).toEqual(peers);
+      const envelopes = { storageBackend: "vercel-blob", envelopes: sampleEnvelopes(0) };
+      expect(yield* Schema.decodeUnknownEffect(EnvelopesResponseSchema)(envelopes)).toEqual(envelopes);
+    }),
+  );
+
+  it.effect("rejects payloads outside the contract with a SchemaError", () =>
+    Effect.gen(function* () {
+      const badProtocol = yield* Effect.flip(Schema.decodeUnknownEffect(ProtocolEnvelopeSchema)(makeEnvelope({ protocol: "smtp" as never })));
+      expect(badProtocol._tag).toBe("SchemaError");
+      const badTopology = yield* Effect.flip(
+        Schema.decodeUnknownEffect(MeshTopologySchema)({ storageBackend: "s3", updatedAt: "", nodes: [], edges: [], peers: [] }),
+      );
+      expect(badTopology.message).toMatch(/storageBackend/);
+      const infiniteLatency = Schema.decodeUnknownOption(ProtocolEnvelopeSchema)(makeEnvelope({ latencyMs: Infinity }));
+      expect(infiniteLatency._tag).toBe("None");
+    }),
+  );
+
+  it("bridges to Standard Schema + Standard JSON Schema for eve tools", async () => {
+    const schema = toEveSchema(RegisterPeerRequestSchema);
+    expect(schema["~standard"].vendor).toBe("effect");
+    const jsonSchema = schema["~standard"].jsonSchema.input({ target: "draft-07" });
+    expect(jsonSchema).toMatchObject({ type: "object", required: ["url"], properties: { url: { type: "string" } } });
+    expect(await schema["~standard"].validate({ url: "https://peer.example.com" })).toEqual({
+      value: { url: "https://peer.example.com" },
+    });
+    const failure = await schema["~standard"].validate({ slug: 7 });
+    expect(failure.issues?.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it("emits plain JSON Schema numbers (no Infinity/null unions) for Finite fields", () => {
+    const jsonSchema = toEveSchema(ProtocolEnvelopeSchema)["~standard"].jsonSchema.input({ target: "draft-07" }) as {
+      properties: Record<string, unknown>;
+    };
+    expect(jsonSchema.properties.latencyMs).toEqual({ type: "number" });
   });
 });

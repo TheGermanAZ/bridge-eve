@@ -1,12 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Layer } from "effect";
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import {
+  AgentCardError,
   agentCardCandidates,
   buildDynamicToolName,
+  normalizeAgentCard,
+  normalizeAgentCardEffect,
   parseAgentCard,
   sendA2AMessage,
+  sendA2AMessageEffect,
   slugifyPeerName,
 } from "../lib/a2a-helpers";
 import { V1_CARD, LEGACY_CARD } from "./fixtures";
+
+/** Settles a Promise into its value or its rejection, so `it.effect` tests can assert on either. */
+const settle = <A>(promise: () => Promise<A>) => Effect.promise(() => promise().then((value) => ({ value }), (error: unknown) => ({ error })));
 
 const FALLBACK = "https://fallback.example.com/a2a";
 const TOOL_NAME = /^[a-z0-9_]+$/;
@@ -164,7 +173,7 @@ describe("sendA2AMessage (JSON-RPC envelope)", () => {
     return { calls, fetchImpl };
   }
 
-  it("sends an A2A v1.0 SendMessage with the version header and reads the task artifact", async () => {
+  it.effect("sends an A2A v1.0 SendMessage with the version header and reads the task artifact", () => Effect.gen(function* () {
     const { calls, fetchImpl } = recordingFetch({
       jsonrpc: "2.0",
       id: "m-1",
@@ -178,21 +187,23 @@ describe("sendA2AMessage (JSON-RPC envelope)", () => {
       },
     });
 
-    const result = await sendA2AMessage({
-      rpcUrl: "/eve/analyst/v1/a2a",
-      origin: "https://mesh.example.com",
-      text: "Size the market",
-      messageId: "m-1",
-      contextId: "ctx-1",
-      fetchImpl,
-    });
+    const result = yield* Effect.promise(() =>
+      sendA2AMessage({
+        rpcUrl: "/eve/analyst/v1/a2a",
+        origin: "https://mesh.example.com",
+        text: "Size the market",
+        messageId: "m-1",
+        contextId: "ctx-1",
+        fetchImpl,
+      }),
+    );
 
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe("https://mesh.example.com/eve/analyst/v1/a2a");
     const headers = new Headers(calls[0]!.init.headers);
     expect(headers.get("a2a-version")).toBe("1.0");
     expect(headers.get("content-type")).toBe("application/json");
-    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+    expect(JSON.parse(bodyText(calls[0]!.init.body))).toEqual({
       jsonrpc: "2.0",
       id: "m-1",
       method: "SendMessage",
@@ -208,9 +219,9 @@ describe("sendA2AMessage (JSON-RPC envelope)", () => {
       text: "TAM is $4.2B",
     });
     expect(result.latencyMs).toBeGreaterThanOrEqual(0);
-  });
+  }));
 
-  it("falls back to the status message for an input-required task", async () => {
+  it.effect("falls back to the status message for an input-required task", () => Effect.gen(function* () {
     const { fetchImpl } = recordingFetch({
       jsonrpc: "2.0",
       id: 1,
@@ -221,29 +232,186 @@ describe("sendA2AMessage (JSON-RPC envelope)", () => {
         },
       },
     });
-    const result = await sendA2AMessage({ rpcUrl: "https://peer.example.com/a2a", text: "go", fetchImpl });
+    const result = yield* Effect.promise(() => sendA2AMessage({ rpcUrl: "https://peer.example.com/a2a", text: "go", fetchImpl }));
     expect(result.state).toBe("TASK_STATE_INPUT_REQUIRED");
     expect(result.text).toContain("Approve?");
-  });
+  }));
 
-  it("surfaces JSON-RPC errors with their code", async () => {
+  it.effect("surfaces JSON-RPC errors with their code", () => Effect.gen(function* () {
     const { fetchImpl } = recordingFetch({ jsonrpc: "2.0", id: 1, error: { code: -32001, message: "TaskNotFoundError" } });
-    await expect(sendA2AMessage({ rpcUrl: "https://peer.example.com/a2a", text: "go", fetchImpl })).rejects.toMatchObject({
-      name: "A2ACallError",
-      rpcCode: -32001,
-    });
-  });
+    const outcome = yield* settle(() => sendA2AMessage({ rpcUrl: "https://peer.example.com/a2a", text: "go", fetchImpl }));
+    expect(outcome).toMatchObject({ error: { name: "A2ACallError", rpcCode: -32001 } });
+  }));
 
-  it("surfaces HTTP failures with their status", async () => {
+  it.effect("surfaces HTTP failures with their status", () => Effect.gen(function* () {
     const { fetchImpl } = recordingFetch({}, { status: 401 });
-    await expect(sendA2AMessage({ rpcUrl: "https://peer.example.com/a2a", text: "go", fetchImpl })).rejects.toMatchObject({
-      status: 401,
-    });
-  });
+    const outcome = yield* settle(() => sendA2AMessage({ rpcUrl: "https://peer.example.com/a2a", text: "go", fetchImpl }));
+    expect(outcome).toMatchObject({ error: { status: 401 } });
+  }));
 
-  it("refuses a relative endpoint without an origin instead of guessing", async () => {
+  it.effect("refuses a relative endpoint without an origin instead of guessing", () => Effect.gen(function* () {
     const { calls, fetchImpl } = recordingFetch({});
-    await expect(sendA2AMessage({ rpcUrl: "/eve/analyst/v1/a2a", text: "go", fetchImpl })).rejects.toThrow(/relative/);
+    const outcome = yield* settle(() => sendA2AMessage({ rpcUrl: "/eve/analyst/v1/a2a", text: "go", fetchImpl }));
+    expect("error" in outcome && outcome.error).toBeInstanceOf(Error);
+    expect(String("error" in outcome && (outcome.error as Error).message)).toMatch(/relative/);
     expect(calls).toHaveLength(0);
+  }));
+});
+
+/** Request bodies from `FetchHttpClient` arrive as bytes; decode them for assertions. */
+function bodyText(body: BodyInit | null | undefined): string {
+  if (body instanceof Uint8Array) return new TextDecoder().decode(body);
+  return String(body);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Effect-native APIs
+// ---------------------------------------------------------------------------------------------
+
+describe("normalizeAgentCardEffect", () => {
+  it.effect("decodes a v1.0 card through Effect Schema", () =>
+    Effect.gen(function* () {
+      const card = yield* normalizeAgentCardEffect(V1_CARD, FALLBACK);
+      expect(card.url).toBe("https://acme.example.com/eve/v1/a2a");
+      expect(card.skills.map((skill) => skill.id)).toEqual(["market-sizing", "competitor-scan"]);
+    }),
+  );
+
+  it.effect("fails with a tagged AgentCardDecodeError naming the field", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(normalizeAgentCardEffect({ name: "x", skills: {} }, FALLBACK));
+      expect(error._tag).toBe("AgentCardDecodeError");
+      expect(error.message).toMatch(/skills/);
+    }),
+  );
+
+  it("keeps the sync facade throwing AgentCardError for existing callers", () => {
+    expect(() => normalizeAgentCard(null, FALLBACK)).toThrow(AgentCardError);
+    expect(parseAgentCard).toBe(normalizeAgentCard);
   });
+});
+
+interface MockCall {
+  readonly url: string;
+  readonly request: HttpClientRequest.HttpClientRequest;
+}
+
+/**
+ * An `HttpClient` layer that answers from `respond` (a status + JSON body, or a transport failure)
+ * and records every request, so `sendA2AMessageEffect` runs without a network or `fetch`.
+ */
+function mockHttpClient(respond: (attempt: number) => { status: number; body: unknown } | "transport-error") {
+  const calls: MockCall[] = [];
+  const client = HttpClient.make((request, url) =>
+    Effect.suspend(() => {
+      calls.push({ url: url.toString(), request });
+      const answer = respond(calls.length);
+      if (answer === "transport-error") {
+        return Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({ request, description: "connection refused" }),
+          }),
+        );
+      }
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(JSON.stringify(answer.body), {
+            status: answer.status,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      );
+    }),
+  );
+  return { calls, layer: Layer.succeed(HttpClient.HttpClient, client) };
+}
+
+const COMPLETED = {
+  jsonrpc: "2.0",
+  id: "m-1",
+  result: {
+    task: { id: "task-9", contextId: "ctx-9", status: { state: "TASK_STATE_COMPLETED" }, artifacts: [{ parts: [{ data: { ok: 1 } }] }] },
+  },
+};
+
+describe("sendA2AMessageEffect (HttpClient layer)", () => {
+  it.effect("sends through the HttpClient in context and decodes the JSON-RPC task", () =>
+    Effect.gen(function* () {
+      const { calls, layer } = mockHttpClient(() => ({ status: 200, body: COMPLETED }));
+      const result = yield* sendA2AMessageEffect({
+        rpcUrl: "/eve/v1/a2a",
+        origin: "https://peer.example.com",
+        text: "hello",
+        messageId: "m-1",
+        headers: { authorization: "Bearer t" },
+      }).pipe(Effect.provide(layer));
+
+      expect(result).toMatchObject({ taskId: "task-9", contextId: "ctx-9", state: "TASK_STATE_COMPLETED", text: '{"ok":1}' });
+      expect(calls).toHaveLength(1);
+      const [{ url, request }] = calls as [MockCall];
+      expect(url).toBe("https://peer.example.com/eve/v1/a2a");
+      expect(request.method).toBe("POST");
+      expect(request.headers["a2a-version"]).toBe("1.0");
+      expect(request.headers.authorization).toBe("Bearer t");
+      const body = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+      expect(JSON.parse(body)).toMatchObject({ method: "SendMessage", id: "m-1", params: { message: { role: "ROLE_USER" } } });
+    }),
+  );
+
+  it.live("retries a gateway refusal with backoff, reusing the same messageId", () =>
+    Effect.gen(function* () {
+      const { calls, layer } = mockHttpClient((attempt) => (attempt === 1 ? { status: 503, body: {} } : { status: 200, body: COMPLETED }));
+      const result = yield* sendA2AMessageEffect({ rpcUrl: "https://peer.example.com/a2a", text: "go", messageId: "m-1" }).pipe(
+        Effect.provide(layer),
+      );
+      expect(result.state).toBe("TASK_STATE_COMPLETED");
+      expect(calls).toHaveLength(2);
+      const ids = calls.map(({ request }) =>
+        request.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(request.body.body)).id : undefined,
+      );
+      expect(ids).toEqual(["m-1", "m-1"]);
+    }),
+  );
+
+  it.live("gives up after two retries on transport failures with PeerUnreachableError", () =>
+    Effect.gen(function* () {
+      const { calls, layer } = mockHttpClient(() => "transport-error");
+      const error = yield* Effect.flip(
+        sendA2AMessageEffect({ rpcUrl: "https://peer.example.com/a2a", text: "go" }).pipe(Effect.provide(layer)),
+      );
+      expect(error._tag).toBe("PeerUnreachableError");
+      expect(calls).toHaveLength(3);
+    }),
+  );
+
+  it.effect("does not retry a client error and fails with A2ARpcError carrying the status", () =>
+    Effect.gen(function* () {
+      const { calls, layer } = mockHttpClient(() => ({ status: 401, body: { error: "unauthorized" } }));
+      const error = yield* Effect.flip(
+        sendA2AMessageEffect({ rpcUrl: "https://peer.example.com/a2a", text: "go" }).pipe(Effect.provide(layer)),
+      );
+      expect(error).toMatchObject({ _tag: "A2ARpcError", status: 401 });
+      expect(calls).toHaveLength(1);
+    }),
+  );
+
+  it.effect("maps a JSON-RPC error object to A2ARpcError with its code", () =>
+    Effect.gen(function* () {
+      const { layer } = mockHttpClient(() => ({ status: 200, body: { jsonrpc: "2.0", id: 1, error: { code: -32601, message: "nope" } } }));
+      const error = yield* Effect.flip(
+        sendA2AMessageEffect({ rpcUrl: "https://peer.example.com/a2a", text: "go" }).pipe(Effect.provide(layer)),
+      );
+      expect(error).toMatchObject({ _tag: "A2ARpcError", rpcCode: -32601 });
+    }),
+  );
+
+  it.effect("rejects a relative endpoint before touching the HttpClient", () =>
+    Effect.gen(function* () {
+      const { calls, layer } = mockHttpClient(() => ({ status: 200, body: COMPLETED }));
+      const error = yield* Effect.flip(sendA2AMessageEffect({ rpcUrl: "/eve/v1/a2a", text: "go" }).pipe(Effect.provide(layer)));
+      expect(error._tag).toBe("PeerUnreachableError");
+      expect(calls).toHaveLength(0);
+    }),
+  );
 });

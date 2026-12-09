@@ -1,5 +1,6 @@
+import { Effect, Schema } from "effect";
 import { defineTool } from "eve/tools";
-import { z } from "zod";
+import { toEveSchema } from "../../../../lib/effect-schema";
 
 /**
  * Deterministic policy rules for the mesh. The model gathers the facts; this tool decides, so the
@@ -24,26 +25,32 @@ const SEVERITY_WEIGHT: Record<Severity, number> = { low: 0.05, medium: 0.15, hig
 const SPEND_REVIEW_USD = 1_000;
 const SPEND_DENY_USD = 25_000;
 
-const inputSchema = z.object({
-  action: z.string().min(1).max(2_000).describe("The proposed action in one or two sentences."),
-  dataClasses: z
-    .array(z.enum(DATA_CLASSES))
-    .default([])
-    .describe("Every class of data the action reads or sends. Use the riskier class when unsure."),
-  destination: z
-    .enum(DESTINATIONS)
-    .describe("Where the data or result goes: stays in the workspace, an external A2A peer, an MCP client, or public."),
-  humanApproved: z.boolean().default(false).describe("Whether a person has already approved this action."),
-  amountUsd: z.number().nonnegative().optional().describe("Money the action spends or commits, if any."),
-  delegationDepth: z
-    .number()
-    .int()
-    .nonnegative()
-    .default(0)
-    .describe("How many agent hops the request has already crossed before this action."),
+const PolicyInputSchema = Schema.Struct({
+  action: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2_000)).annotate({
+    description: "The proposed action in one or two sentences.",
+  }),
+  dataClasses: Schema.Array(Schema.Literals(DATA_CLASSES))
+    .annotate({ description: "Every class of data the action reads or sends. Use the riskier class when unsure." })
+    .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  destination: Schema.Literals(DESTINATIONS).annotate({
+    description: "Where the data or result goes: stays in the workspace, an external A2A peer, an MCP client, or public.",
+  }),
+  humanApproved: Schema.Boolean.annotate({ description: "Whether a person has already approved this action." }).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(false)),
+  ),
+  amountUsd: Schema.optionalKey(
+    Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+      description: "Money the action spends or commits, if any.",
+    }),
+  ),
+  delegationDepth: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+    .annotate({ description: "How many agent hops the request has already crossed before this action." })
+    .pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
 });
 
-type PolicyInput = z.infer<typeof inputSchema>;
+const inputSchema = toEveSchema(PolicyInputSchema);
+
+type PolicyInput = typeof PolicyInputSchema.Type;
 
 function evaluatePolicy(input: PolicyInput) {
   const findings: Finding[] = [];
@@ -122,5 +129,13 @@ export default defineTool({
   description:
     "Apply the mesh's deterministic data-handling, delegation, and spend rules to a proposed action. Returns verdict (allow, review, deny), riskScore 0-1, findings, and requiredControls.",
   inputSchema,
-  execute: (input) => evaluatePolicy(input),
+  // eve already decoded the input through the schema (defaults applied); decode again with Effect so
+  // direct callers and replays get the same defaults and bounds.
+  execute: (input) =>
+    Effect.runSync(
+      Schema.decodeUnknownEffect(PolicyInputSchema)(input).pipe(
+        Effect.map(evaluatePolicy),
+        Effect.withSpan("bridge.verifier.policyCheck"),
+      ),
+    ),
 });

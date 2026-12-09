@@ -1,12 +1,14 @@
 "use client";
 
+import { Effect, Schema } from "effect";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   BRIDGE_ROUTES,
-  type EnvelopesResponse,
+  EnvelopesResponseSchema,
+  MeshTopologySchema,
+  PeersResponseSchema,
   type MeshTopology,
-  type PeersResponse,
   type ProtocolEnvelope,
   type RegisteredPeer,
   type RegisterPeerRequest,
@@ -34,14 +36,28 @@ export interface MeshActions {
 
 const POLL_MS = 3000;
 
-async function getJson<T>(url: string, signal: AbortSignal): Promise<T> {
+/**
+ * GETs a mesh route and decodes the body with the route's Effect `Schema` (the same one the hub
+ * uses), so a malformed or version-skewed payload surfaces as a readable error instead of a
+ * broken render.
+ */
+async function getJson<S extends Schema.Codec<any, any, never, never>>(
+  url: string,
+  schema: S,
+  signal: AbortSignal,
+): Promise<S["Type"]> {
   const response = await fetch(url, {
     signal,
     cache: "no-store",
     headers: { accept: "application/json" },
   });
   if (!response.ok) throw new Error(await describeFailure(response));
-  return (await response.json()) as T;
+  const raw: unknown = await response.json();
+  return Effect.runPromise(
+    Schema.decodeUnknownEffect(schema)(raw).pipe(
+      Effect.mapError((error) => new Error(`Unexpected payload from ${url}: ${error.message}`)),
+    ),
+  );
 }
 
 async function describeFailure(response: Response): Promise<string> {
@@ -102,11 +118,11 @@ export function useMesh(onNewEnvelopes: (envelopes: readonly ProtocolEnvelope[])
     const { signal } = controller;
 
     const [topology, peers, envelopes] = await Promise.allSettled([
-      getJson<MeshTopology>(BRIDGE_ROUTES.hubMeshTopology, signal),
-      getJson<PeersResponse>(BRIDGE_ROUTES.hubMeshPeers, signal),
+      getJson(BRIDGE_ROUTES.hubMeshTopology, MeshTopologySchema, signal),
+      getJson(BRIDGE_ROUTES.hubMeshPeers, PeersResponseSchema, signal),
       pausedRef.current
         ? Promise.reject(new DOMException("paused", "AbortError"))
-        : getJson<EnvelopesResponse>(BRIDGE_ROUTES.hubMeshEnvelopes, signal),
+        : getJson(BRIDGE_ROUTES.hubMeshEnvelopes, EnvelopesResponseSchema, signal),
     ]);
     if (signal.aborted) return;
 

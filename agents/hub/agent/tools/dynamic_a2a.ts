@@ -1,6 +1,8 @@
+import { Effect, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
 import { defineDynamic, defineTool } from "eve/tools";
-import { z } from "zod";
-import { peerAuthHeaders, sendA2AMessage } from "../../../../lib/a2a-helpers";
+import { peerAuthHeaders, sendA2AMessageEffect } from "../../../../lib/a2a-helpers";
+import { toEveSchema } from "../../../../lib/effect-schema";
 import { SAMPLE_PEER_SLUG, meshStore, newEnvelope } from "../../../../lib/mesh-store";
 
 /** The fields a generated tool needs; memo results must be plain JSON. */
@@ -14,17 +16,18 @@ interface PeerTarget {
   readonly skills: string;
 }
 
-const inputSchema = z.object({
-  message: z
-    .string()
-    .min(1)
-    .max(8_000)
-    .describe("Everything the peer needs. It never sees this conversation."),
-  contextId: z
-    .string()
-    .optional()
-    .describe("Continue an earlier exchange with this peer: the contextId a previous call returned."),
+const DynamicA2AInput = Schema.Struct({
+  message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8_000)).annotate({
+    description: "Everything the peer needs. It never sees this conversation.",
+  }),
+  contextId: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Continue an earlier exchange with this peer: the contextId a previous call returned.",
+    }),
+  ),
 });
+
+const inputSchema = toEveSchema(DynamicA2AInput);
 
 async function loadTargets(): Promise<PeerTarget[]> {
   const peers = await meshStore().listPeers();
@@ -42,6 +45,61 @@ async function loadTargets(): Promise<PeerTarget[]> {
     }));
 }
 
+/**
+ * One delegation as an Effect program: send, then log the hop. Send failures become an
+ * `{ ok: false }` result rather than a thrown error; envelope logging is best effort.
+ */
+function delegateToPeer(peer: PeerTarget, input: typeof DynamicA2AInput.Type, principalId: string) {
+  const store = meshStore();
+  const record = (fields: Parameters<typeof newEnvelope>[0]) =>
+    Effect.tryPromise(() => store.appendEnvelope(newEnvelope(fields))).pipe(Effect.ignore);
+  const hop = {
+    protocol: "a2a",
+    source: "hub",
+    target: peer.slug,
+    method: "SendMessage",
+    principalId,
+    forwardedPrincipal: false,
+  } as const;
+
+  return sendA2AMessageEffect({
+    rpcUrl: peer.rpcUrl,
+    origin: process.env.BRIDGE_PUBLIC_ORIGIN,
+    text: input.message,
+    headers: peerAuthHeaders(peer.slug),
+    ...(input.contextId !== undefined && { contextId: input.contextId }),
+  }).pipe(
+    Effect.tap((result) =>
+      record({
+        ...hop,
+        latencyMs: result.latencyMs,
+        status: "ok",
+        summary: `${peer.name} answered (${result.state}).`,
+        payloadPreview: { tool: peer.toolName, state: result.state, replyChars: result.text.length },
+      }),
+    ),
+    Effect.map((result) => ({
+      ok: true as const,
+      peer: peer.slug,
+      state: result.state,
+      reply: result.text,
+      contextId: result.contextId,
+      taskId: result.taskId,
+    })),
+    Effect.catch((error) =>
+      record({
+        ...hop,
+        latencyMs: 0,
+        status: "error",
+        summary: `${peer.name} failed: ${error.message.slice(0, 200)}`,
+        payloadPreview: { tool: peer.toolName, error: error._tag },
+      }).pipe(Effect.as({ ok: false as const, peer: peer.slug, error: error.message })),
+    ),
+    Effect.provide(FetchHttpClient.layer),
+    Effect.withSpan("bridge.hub.dynamicA2A", { attributes: { peer: peer.slug } }),
+  );
+}
+
 function toolFor(peer: PeerTarget) {
   const reachability = peer.status === "unreachable" ? " Its last probe failed, so it may be offline." : "";
   return defineTool({
@@ -50,59 +108,9 @@ function toolFor(peer: PeerTarget) {
       `${peer.description} Skills: ${peer.skills || "none advertised"}.${reachability} ` +
       "For anything carrying user data or internal figures, use governed_federation instead.",
     inputSchema,
-    async execute({ message, contextId }, ctx) {
-      const principal = ctx.session.auth.current;
-      const store = meshStore();
-      try {
-        const result = await sendA2AMessage({
-          rpcUrl: peer.rpcUrl,
-          origin: process.env.BRIDGE_PUBLIC_ORIGIN,
-          text: message,
-          headers: peerAuthHeaders(peer.slug),
-          ...(contextId !== undefined && { contextId }),
-        });
-        await store.appendEnvelope(
-          newEnvelope({
-            protocol: "a2a",
-            source: "hub",
-            target: peer.slug,
-            method: "SendMessage",
-            principalId: principal?.principalId ?? "unknown",
-            forwardedPrincipal: false,
-            latencyMs: result.latencyMs,
-            status: "ok",
-            summary: `${peer.name} answered (${result.state}).`,
-            payloadPreview: { tool: peer.toolName, state: result.state, replyChars: result.text.length },
-          }),
-        );
-        return {
-          ok: true as const,
-          peer: peer.slug,
-          state: result.state,
-          reply: result.text,
-          contextId: result.contextId,
-          taskId: result.taskId,
-        };
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        await store
-          .appendEnvelope(
-            newEnvelope({
-              protocol: "a2a",
-              source: "hub",
-              target: peer.slug,
-              method: "SendMessage",
-              principalId: principal?.principalId ?? "unknown",
-              forwardedPrincipal: false,
-              latencyMs: 0,
-              status: "error",
-              summary: `${peer.name} failed: ${reason.slice(0, 200)}`,
-              payloadPreview: { tool: peer.toolName },
-            }),
-          )
-          .catch(() => undefined);
-        return { ok: false as const, peer: peer.slug, error: reason };
-      }
+    async execute(input, ctx) {
+      const principalId = ctx.session.auth.current?.principalId ?? "unknown";
+      return Effect.runPromise(delegateToPeer(peer, input, principalId));
     },
   });
 }

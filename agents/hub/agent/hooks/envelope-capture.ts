@@ -1,3 +1,4 @@
+import { Effect, Match } from "effect";
 import { call } from "eve/events";
 import { defineHook } from "eve/hooks";
 import type { ProtocolKind } from "../../../../lib/contracts";
@@ -19,12 +20,17 @@ const WORKSPACE_PEERS = new Set<string>(BUILT_IN_PEER_SLUGS);
 
 /** Maps the session's channel kind to the protocol the caller used. */
 function inboundProtocol(kind: string | undefined): ProtocolKind | undefined {
-  const value = (kind ?? "").toLowerCase();
-  if (value.includes("mcp")) return "mcp";
-  if (value.includes("a2a")) return "a2a";
-  if (value.includes("acp")) return "acp";
-  if (value === "" || value.includes("eve") || value.includes("http") || value.includes("web")) return "web";
-  return undefined; // other channels (schedules, custom webhooks) aren't client hops
+  return Match.value((kind ?? "").toLowerCase()).pipe(
+    Match.when((value) => value.includes("mcp"), (): ProtocolKind => "mcp"),
+    Match.when((value) => value.includes("a2a"), (): ProtocolKind => "a2a"),
+    Match.when((value) => value.includes("acp"), (): ProtocolKind => "acp"),
+    Match.when(
+      (value) => value === "" || value.includes("eve") || value.includes("http") || value.includes("web"),
+      (): ProtocolKind => "web",
+    ),
+    // Other channels (schedules, custom webhooks) aren't client hops.
+    Match.orElse((): ProtocolKind | undefined => undefined),
+  );
 }
 
 function durationMs(startedAt?: string, endedAt?: string): number {
@@ -33,12 +39,15 @@ function durationMs(startedAt?: string, endedAt?: string): number {
   return Number.isFinite(elapsed) && elapsed > 0 ? elapsed : 0;
 }
 
-async function record(fields: Parameters<typeof newEnvelope>[0]): Promise<void> {
-  try {
-    await meshStore().appendEnvelope(newEnvelope(fields));
-  } catch (error) {
-    console.warn("[envelope-capture] could not record envelope", error);
-  }
+/** Appends one envelope; failures are logged and swallowed so they never fail the turn. */
+function record(fields: Parameters<typeof newEnvelope>[0]): Promise<void> {
+  return Effect.runPromise(
+    Effect.tryPromise(() => meshStore().appendEnvelope(newEnvelope(fields))).pipe(
+      Effect.tapError((error) => Effect.sync(() => console.warn("[envelope-capture] could not record envelope", error.cause))),
+      Effect.ignore,
+      Effect.withSpan("bridge.hook.recordEnvelope", { attributes: { protocol: fields.protocol, target: fields.target } }),
+    ),
+  );
 }
 
 export default defineHook({
