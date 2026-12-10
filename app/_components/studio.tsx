@@ -1,22 +1,26 @@
 "use client";
 
-import { Activity, Bot, Pause, Play, Plug, Radar, RefreshCw, ShieldCheck, Workflow } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { track } from "@vercel/analytics";
+import { LayoutGrid, Pause, Play, Plug, RefreshCw, Sun } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { BRIDGE_ROUTES, type ProtocolEnvelope, type ProtocolKind } from "@/lib/contracts";
+import { cn } from "@/lib/utils";
 
 import { mountAgentBridge } from "../_lib/agent-bridge";
+import { applyFinish, currentFinish, readStoredFinish, type Finish } from "../_lib/finish";
 import { buildMeshHealthSpec } from "../_lib/gen-ui";
-import { ConnectDrawer, type ConnectTab } from "./connect-drawer";
-import { EnvelopeStream } from "./envelope-stream";
+import { focusGovernanceApproval, type GovernanceState } from "./approval-card";
+import { ConnectDeck, ConnectDrawer, type ConnectTab } from "./connect-drawer";
+import { EnvelopeInspector, EnvelopeTable, ProtocolFilter } from "./envelope-stream";
 import { GenUiRenderer } from "./gen-ui-renderer";
 import { HubChat } from "./hub-chat";
-import { buildGraph } from "./mesh-graph";
+import { buildGraph, envelopesOnEdge } from "./mesh-graph";
 import { PeerRegistry, type PeerPreset } from "./peer-registry";
-import { relativeTime } from "./protocol-meta";
-import { TopologyGraph, type HopPulse } from "./topology-graph";
-import { IconButton, Panel } from "./ui";
+import { protocolMeta, relativeTime } from "./protocol-meta";
+import { SelectionStrip, TopologyGraph, type GateState, type HopPulse, type SchematicSelection } from "./topology-graph";
+import { IconButton, Panel, studioButton } from "./ui";
 import { useMesh, type MeshConnection } from "./use-mesh";
 
 const PRESETS: readonly PeerPreset[] = [
@@ -25,23 +29,38 @@ const PRESETS: readonly PeerPreset[] = [
 ];
 
 const MAX_PULSES = 24;
-const FRESH_MS = 4000;
+const FRESH_MS = 2600;
+
+function scrollToId(id: string) {
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  document.getElementById(id)?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" });
+}
 
 export function Studio({ initialSessionId }: { readonly initialSessionId?: string }) {
   const [pulses, setPulses] = useState<readonly HopPulse[]>([]);
   const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(() => new Set());
   const [protocolFilter, setProtocolFilter] = useState<ProtocolKind | null>(null);
+  const [selection, setSelection] = useState<SchematicSelection>({ kind: "node", id: "hub" });
+  const [selectedEnvelopeId, setSelectedEnvelopeId] = useState<string | null>(null);
+  const [connectTab, setConnectTab] = useState<ConnectTab>("acp");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [registryOpen, setRegistryOpen] = useState(false);
   const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
-  const [connect, setConnect] = useState<{ open: boolean; tab: ConnectTab }>({ open: false, tab: "mcp" });
+  const [governance, setGovernance] = useState<GovernanceState>("idle");
   const [focusSignal, setFocusSignal] = useState(0);
   const [origin, setOrigin] = useState("");
-  const registryRef = useRef<HTMLDivElement>(null);
-  const chatRef = useRef<HTMLDivElement>(null);
+  const freshTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
 
   useEffect(() => setOrigin(window.location.origin), []);
   // Lets an agent read and operate the studio's ui-sdk controls (protocol filter, connect tabs,
-  // peer cards) through `snapshot` / `act` / `query`, and over WebMCP where the browser has it.
+  // peer registry) through `snapshot` / `act` / `query`, and over WebMCP where the browser has it.
   useEffect(() => mountAgentBridge(), []);
+  useEffect(() => {
+    const timers = freshTimers.current;
+    return () => {
+      for (const t of timers) clearTimeout(t);
+    };
+  }, []);
 
   const enqueue = useCallback((envelopes: readonly ProtocolEnvelope[], replay = false) => {
     const stamp = Date.now();
@@ -57,13 +76,15 @@ export function Studio({ initialSessionId }: { readonly initialSessionId?: strin
     if (!replay) {
       const ids = envelopes.map((e) => e.envelopeId);
       setFreshIds((cur) => new Set([...cur, ...ids]));
-      setTimeout(() => {
+      const timer = setTimeout(() => {
+        freshTimers.current.delete(timer);
         setFreshIds((cur) => {
           const next = new Set(cur);
           for (const id of ids) next.delete(id);
           return next;
         });
       }, FRESH_MS);
+      freshTimers.current.add(timer);
     }
   }, []);
 
@@ -75,22 +96,37 @@ export function Studio({ initialSessionId }: { readonly initialSessionId?: strin
     [mesh.topology, mesh.peers, mesh.envelopes, mesh.storageBackend],
   );
 
+  const counts = useMemo(() => {
+    const map = new Map<ProtocolKind, number>();
+    for (const e of mesh.envelopes) map.set(e.protocol, (map.get(e.protocol) ?? 0) + 1);
+    return map;
+  }, [mesh.envelopes]);
+
+  const selectedEnvelope =
+    mesh.envelopes.find((e) => e.envelopeId === selectedEnvelopeId) ?? mesh.envelopes[0];
+
+  const gateState: GateState =
+    governance === "held" || mesh.envelopes.some((e) => e.status === "awaiting_approval") ? "held" : governance;
+
   const onPulseDone = useCallback((key: string) => {
     setPulses((cur) => cur.filter((p) => p.key !== key));
   }, []);
 
-  const openConnect = useCallback((tab: ConnectTab) => setConnect({ open: true, tab }), []);
-  const closeConnect = useCallback(() => setConnect((c) => ({ ...c, open: false })), []);
-
   const focusChat = useCallback(() => {
-    chatRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    scrollToId("hub-chat");
     setFocusSignal((n) => n + 1);
+  }, []);
+
+  const showConnect = useCallback((tab: ConnectTab) => {
+    setConnectTab(tab);
+    scrollToId("connect-deck");
   }, []);
 
   const { peers, registerPeer, refresh } = mesh;
   const inspectPeer = useCallback(
     (slug: string) => {
-      registryRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      setRegistryOpen(true);
+      requestAnimationFrame(() => scrollToId("peer-registry"));
       if (peers.some((p) => p.slug === slug)) {
         setExpandedSlug(slug);
         return;
@@ -105,157 +141,266 @@ export function Studio({ initialSessionId }: { readonly initialSessionId?: strin
     [peers, registerPeer],
   );
 
-  const connectClient = useCallback(
-    (protocol: ProtocolKind) => {
-      if (protocol === "web") focusChat();
-      else openConnect(protocol === "remote-eve" ? "a2a" : protocol);
+  const inspectEnvelope = useCallback((envelopeId: string) => {
+    setSelectedEnvelopeId(envelopeId);
+    scrollToId("envelope-inspector");
+  }, []);
+
+  const replayEdge = useCallback(
+    (edgeId: string) => {
+      const edge = graph.edges.find((e) => e.id === edgeId);
+      if (!edge) return;
+      const latest = envelopesOnEdge(graph, edgeId, mesh.envelopes)[0];
+      // No traffic on this trace yet: animate a stand-in hop between its two ends.
+      const envelope: ProtocolEnvelope = latest ?? {
+        envelopeId: `replay:${edgeId}`,
+        timestamp: new Date().toISOString(),
+        protocol: edge.protocol,
+        source: edge.from,
+        target: edge.to,
+        method: "replay",
+        principalId: "",
+        forwardedPrincipal: false,
+        latencyMs: 0,
+        status: "ok",
+        summary: "",
+      };
+      enqueue([envelope], true);
+      track("hop_replayed", { protocol: edge.protocol, from: "schematic" });
     },
-    [focusChat, openConnect],
+    [graph, mesh.envelopes, enqueue],
   );
 
+  const changeFilter = useCallback((protocol: ProtocolKind | null) => {
+    setProtocolFilter(protocol);
+    track("protocol_filter_changed", { protocol: protocol ?? "all" });
+  }, []);
+
+  const emptyHint =
+    mesh.connection === "offline"
+      ? "Waiting for the hub's envelope route."
+      : "Send a quick prompt to the hub and watch hops land here.";
+
   return (
-    <div className="mx-auto flex min-h-dvh max-w-[1600px] flex-col gap-4 px-4 py-4 lg:px-6">
-      <Header
-        connection={mesh.connection}
-        lastError={mesh.lastError}
-        lastSyncedAt={mesh.lastSyncedAt}
-        storageBackend={mesh.storageBackend}
-        peerCount={mesh.peers.length}
-        envelopeCount={mesh.envelopes.length}
-        onRefresh={() => void refresh()}
-        onConnect={() => openConnect(connect.tab)}
-      />
+    <main className="studio-stage min-h-dvh">
+      <div className="mx-auto flex max-w-[1440px] flex-col gap-3 p-4 max-[480px]:p-3">
+        <Header
+          connection={mesh.connection}
+          paused={mesh.envelopesPaused}
+          lastError={mesh.lastError}
+          lastSyncedAt={mesh.lastSyncedAt}
+          storageBackend={mesh.storageBackend}
+          peerCount={mesh.peers.length}
+          envelopeCount={mesh.envelopes.length}
+          onRefresh={() => void refresh()}
+          onConnect={() => setDrawerOpen(true)}
+        />
 
-      <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[minmax(0,1fr)_420px]">
-        <div className="flex min-w-0 flex-col gap-4">
-          <Panel
-            title="Protocol topology"
-            icon={<Workflow className="size-3.5" />}
-            className="h-[min(480px,62vh)] min-h-[360px]"
-            actions={
-              <span className="font-mono text-[10.5px] text-faint">
-                {graph.nodes.length} nodes · {graph.edges.length} links
-                {pulses.length > 0 ? <span className="text-p-a2a"> · {pulses.length} in flight</span> : null}
-              </span>
-            }
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <ProtocolFilter value={protocolFilter} onChange={changeFilter} total={mesh.envelopes.length} counts={counts} />
+          <button
+            type="button"
+            aria-pressed={mesh.envelopesPaused}
+            onClick={() => mesh.setEnvelopesPaused(!mesh.envelopesPaused)}
+            className={cn(studioButton, "max-[480px]:w-full", mesh.envelopesPaused && "border-warn text-warn")}
           >
-            {mesh.connection === "offline" ? (
-              <OfflineNotice error={mesh.lastError} onRetry={() => void refresh()} />
-            ) : null}
-            <TopologyGraph
-              graph={graph}
-              pulses={pulses}
-              onPulseDone={onPulseDone}
-              protocolFilter={protocolFilter}
-              onToggleProtocol={(p) => setProtocolFilter((cur) => (cur === p ? null : p))}
-              onInspectPeer={inspectPeer}
-              onConnectClient={connectClient}
-              onFocusChat={focusChat}
-            />
-          </Panel>
-
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div ref={registryRef} className="min-w-0 scroll-mt-4">
-              <Panel
-                title="A2A peer registry"
-                icon={<Radar className="size-3.5" />}
-                className="h-[560px]"
-                actions={<span className="font-mono text-[10.5px] text-faint">{mesh.peers.length} registered</span>}
-              >
-                <PeerRegistry
-                  peers={mesh.peers}
-                  presets={PRESETS}
-                  expandedSlug={expandedSlug}
-                  onExpand={setExpandedSlug}
-                  registerPeer={mesh.registerPeer}
-                  removePeer={mesh.removePeer}
-                />
-              </Panel>
-            </div>
-            <Panel
-              title="Envelope stream"
-              icon={<Activity className="size-3.5" />}
-              className="h-[560px]"
-              actions={
-                <>
-                  {mesh.envelopesPaused ? (
-                    <span className="font-mono text-[10.5px] text-warn">paused</span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-ok">
-                      <span className="size-1.5 animate-pulse rounded-full bg-ok" /> live
-                    </span>
-                  )}
-                  <IconButton
-                    label={mesh.envelopesPaused ? "Resume envelope stream" : "Pause envelope stream"}
-                    onClick={() => mesh.setEnvelopesPaused(!mesh.envelopesPaused)}
-                    tone={mesh.envelopesPaused ? "active" : "default"}
-                  >
-                    {mesh.envelopesPaused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
-                  </IconButton>
-                </>
-              }
-            >
-              <EnvelopeStream
-                envelopes={mesh.envelopes}
-                filter={protocolFilter}
-                onFilter={setProtocolFilter}
-                freshIds={freshIds}
-                onReplay={(e) => enqueue([e], true)}
-                emptyHint={
-                  mesh.connection === "offline"
-                    ? "Waiting for the hub's envelope route."
-                    : "No envelopes yet. Send a preset to the hub and watch the hops land here."
-                }
-              />
-            </Panel>
-          </div>
-
-          <section aria-label="Mesh governance and protocol health" className="relative">
-            <span className="pointer-events-none absolute top-4 right-4 inline-flex items-center gap-1 font-mono text-[10.5px] text-faint">
-              <ShieldCheck className="size-3" /> @json-render/shadcn · live
-            </span>
-            <GenUiRenderer spec={healthSpec} />
-          </section>
+            {mesh.envelopesPaused ? <Play /> : <Pause />}
+            {mesh.envelopesPaused
+              ? `Resume stream${mesh.heldEnvelopeCount > 0 ? ` (${mesh.heldEnvelopeCount} held)` : ""}`
+              : "Pause stream"}
+          </button>
         </div>
 
-        <div ref={chatRef} className="min-w-0 scroll-mt-4 xl:sticky xl:top-4 xl:h-[calc(100dvh-7.5rem)]">
-          <Panel
-            title="Hub coordinator"
-            icon={<Bot className="size-3.5" />}
-            className="h-[680px] xl:h-full"
-            actions={<code className="font-mono text-[10.5px] text-faint">useEveAgent({"{"} agent: &quot;hub&quot; {"}"})</code>}
-          >
+        <figure className="m-0 min-w-0 overflow-hidden rounded-lg border border-line-strong bg-panel shadow-panel" aria-labelledby="schematic-title">
+          <figcaption id="schematic-title" className="sr-only">
+            Schematic of the hub, its workspace agents, the clients that reach it and any partner peers outside the
+            trust zone.
+          </figcaption>
+          {mesh.connection === "offline" ? <OfflineNotice error={mesh.lastError} onRetry={() => void refresh()} /> : null}
+          <TopologyGraph
+            graph={graph}
+            pulses={pulses}
+            onPulseDone={onPulseDone}
+            protocolFilter={protocolFilter}
+            selection={selection}
+            onSelect={setSelection}
+            gateState={gateState}
+            onGate={focusGovernanceApproval}
+          />
+          <SelectionStrip
+            graph={graph}
+            selection={selection}
+            envelopes={mesh.envelopes}
+            origin={origin}
+            gateState={gateState}
+            onClear={() => setSelection(null)}
+            onConnect={showConnect}
+            onFocusChat={focusChat}
+            onInspectPeer={inspectPeer}
+            onInspectEnvelope={inspectEnvelope}
+            onReplayEdge={replayEdge}
+            onReviewApproval={focusGovernanceApproval}
+          />
+        </figure>
+
+        <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)]">
+          <div className="flex min-w-0 flex-col gap-3">
+            <Panel
+              title="Envelopes"
+              titleId="envelopes-title"
+              aside={`${protocolFilter ? protocolMeta(protocolFilter).label : "all lanes"}, newest first`}
+            >
+              <EnvelopeTable
+                envelopes={mesh.envelopes}
+                filter={protocolFilter}
+                selectedId={selectedEnvelope?.envelopeId ?? null}
+                onSelect={setSelectedEnvelopeId}
+                freshIds={freshIds}
+                emptyHint={emptyHint}
+              />
+            </Panel>
+
+            <Panel
+              id="envelope-inspector"
+              title="Envelope inspector"
+              titleId="inspector-title"
+              aside={selectedEnvelope?.envelopeId}
+              className="scroll-mt-4"
+              bodyClassName="px-3 py-2.5"
+            >
+              <EnvelopeInspector
+                envelope={selectedEnvelope}
+                onReplay={(e) => enqueue([e], true)}
+                onReviewApproval={focusGovernanceApproval}
+              />
+            </Panel>
+
+            <Panel
+              id="connect-deck"
+              title="Connect a client"
+              titleId="connect-title"
+              aside="same hub, three front doors"
+              className="scroll-mt-4"
+              bodyClassName="px-3 py-2.5"
+            >
+              <ConnectDeck
+                tab={connectTab}
+                origin={origin}
+                onTab={setConnectTab}
+                onOpenDrawer={() => setDrawerOpen(true)}
+              />
+            </Panel>
+
+            <div id="peer-registry" className="scroll-mt-4">
+              <PeerRegistry
+                open={registryOpen}
+                onOpenChange={setRegistryOpen}
+                peers={mesh.peers}
+                presets={PRESETS}
+                expandedSlug={expandedSlug}
+                onExpand={setExpandedSlug}
+                registerPeer={mesh.registerPeer}
+                removePeer={mesh.removePeer}
+              />
+            </div>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-3">
             <HubChat
               key={initialSessionId ?? "new"}
               initialSessionId={initialSessionId}
               focusSignal={focusSignal}
               peerTools={peerTools}
               onTurnSettled={() => void refresh()}
+              onGovernanceChange={setGovernance}
             />
-          </Panel>
+
+            <Panel title="Mesh governance" titleId="governance-health-title" aside="json-render, live" bodyClassName="p-3">
+              <GenUiRenderer spec={healthSpec} />
+            </Panel>
+          </div>
         </div>
       </div>
 
       <ConnectDrawer
-        open={connect.open}
-        tab={connect.tab}
+        open={drawerOpen}
+        tab={connectTab}
         origin={origin}
-        onTab={(tab) => setConnect({ open: true, tab })}
-        onClose={closeConnect}
+        onTab={(tab) => {
+          setConnectTab(tab);
+          setDrawerOpen(true);
+        }}
+        onClose={() => setDrawerOpen(false)}
       />
+    </main>
+  );
+}
+
+const CONNECTION_TONE: Record<MeshConnection, { label: string; tone: string }> = {
+  connecting: { label: "Connecting", tone: "text-ink-2" },
+  live: { label: "Mesh live", tone: "text-ok" },
+  degraded: { label: "Degraded", tone: "text-warn" },
+  offline: { label: "Hub offline", tone: "text-bad" },
+};
+
+function FinishToggle() {
+  const [finish, setFinish] = useState<Finish>("blueprint");
+  useEffect(() => {
+    // The <head> boot script already applied a saved finish; mirror it into state.
+    const stored = readStoredFinish();
+    if (stored && stored !== currentFinish()) applyFinish(stored, false);
+    setFinish(currentFinish());
+  }, []);
+
+  const choose = (next: Finish) => {
+    applyFinish(next);
+    setFinish(next);
+    track("finish_changed", { finish: next });
+  };
+
+  const options: readonly { id: Finish; label: string; icon: ReactNode }[] = [
+    { id: "blueprint", label: "Blueprint", icon: <LayoutGrid /> },
+    { id: "daylight", label: "Daylight", icon: <Sun /> },
+  ];
+  return (
+    <div
+      role="group"
+      aria-label="Finish"
+      className="inline-flex gap-0.5 rounded-lg border border-line-strong bg-deck p-0.5 max-[480px]:w-full"
+    >
+      {options.map((o) => (
+        <button
+          key={o.id}
+          type="button"
+          aria-pressed={finish === o.id}
+          onClick={() => choose(o.id)}
+          className="inline-flex min-h-[30px] cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-[13px] font-medium text-ink-2 transition-colors hover:text-ink aria-pressed:bg-raise aria-pressed:text-ink aria-pressed:shadow-[inset_0_0_0_1px_var(--line-2)] max-[480px]:flex-1 [&_svg]:size-3.5"
+        >
+          {o.icon}
+          {o.label}
+        </button>
+      ))}
     </div>
   );
 }
 
-const CONNECTION_TONE: Record<MeshConnection, { label: string; dot: string; text: string }> = {
-  connecting: { label: "connecting", dot: "bg-faint animate-pulse", text: "text-muted-foreground" },
-  live: { label: "mesh live", dot: "bg-ok", text: "text-ok" },
-  degraded: { label: "degraded", dot: "bg-warn", text: "text-warn" },
-  offline: { label: "hub offline", dot: "bg-bad", text: "text-bad" },
-};
+function Logo() {
+  return (
+    <svg viewBox="0 0 30 30" className="size-[30px] shrink-0" aria-hidden>
+      <rect x="1" y="1" width="28" height="28" rx="6" fill="var(--panel)" stroke="var(--line-2)" />
+      <path d="M8 8l5 5M8 22l5-5M22 8l-5 5M22 22l-5-5" stroke="var(--ink-3)" strokeWidth="1.2" />
+      <circle cx="15" cy="15" r="3.4" fill="var(--ink)" />
+      <circle cx="7.5" cy="7.5" r="2" fill="var(--acp)" />
+      <circle cx="7.5" cy="22.5" r="2" fill="var(--mcp)" />
+      <circle cx="22.5" cy="7.5" r="2" fill="var(--a2a)" />
+      <circle cx="22.5" cy="22.5" r="2" fill="var(--remote)" />
+    </svg>
+  );
+}
 
 function Header({
   connection,
+  paused,
   lastError,
   lastSyncedAt,
   storageBackend,
@@ -265,6 +410,7 @@ function Header({
   onConnect,
 }: {
   readonly connection: MeshConnection;
+  readonly paused: boolean;
   readonly lastError: string | null;
   readonly lastSyncedAt: number | null;
   readonly storageBackend: string | null;
@@ -273,7 +419,7 @@ function Header({
   readonly onRefresh: () => void;
   readonly onConnect: () => void;
 }) {
-  const tone = CONNECTION_TONE[connection];
+  const tone = paused && connection === "live" ? { label: "Stream paused", tone: "text-warn" } : CONNECTION_TONE[connection];
   const [spinning, setSpinning] = useState(false);
   const [, tick] = useState(0);
   useEffect(() => {
@@ -282,49 +428,33 @@ function Header({
   }, []);
 
   return (
-    <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <div className="flex items-center gap-2.5">
-        <svg viewBox="0 0 24 24" className="size-6" aria-hidden>
-          <circle cx="12" cy="12" r="3.2" fill="var(--color-ink)" />
-          <circle cx="4" cy="5" r="1.8" fill="var(--color-p-acp)" />
-          <circle cx="4" cy="19" r="1.8" fill="var(--color-p-mcp)" />
-          <circle cx="20" cy="5" r="1.8" fill="var(--color-p-a2a)" />
-          <circle cx="20" cy="19" r="1.8" fill="var(--color-p-remote)" />
-          <path
-            d="M5.5 6 10 10.5M5.5 18 10 13.5M18.5 6 14 10.5M18.5 18 14 13.5"
-            stroke="var(--color-line-strong)"
-            strokeWidth="1.2"
-          />
-        </svg>
-        <div className="leading-tight">
-          <p className="font-mono text-[10.5px] tracking-wider text-faint">bridge-eve</p>
-          <h1 className="text-[15px] font-semibold tracking-tight">Protocol Mesh Studio</h1>
+    <header className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
+      <div className="flex min-w-0 flex-[1_1_260px] items-center gap-2.5">
+        <Logo />
+        <div className="min-w-0">
+          <h1 className="text-[19px] leading-tight font-semibold tracking-[-0.01em]">Protocol Mesh Studio</h1>
+          <div aria-live="polite" className="mt-0.5 flex flex-wrap gap-x-3 gap-y-1 text-[12.5px] text-ink-2">
+            <span className={cn("inline-flex items-center gap-1.5", tone.tone)} title={lastError ?? undefined}>
+              <span className="size-[7px] rounded-full bg-current" />
+              {tone.label}
+            </span>
+            <span>
+              {peerCount} {peerCount === 1 ? "peer" : "peers"}, {envelopeCount} {envelopeCount === 1 ? "envelope" : "envelopes"}
+            </span>
+            {storageBackend ? (
+              <span title="Where the hub persists peers and envelopes">
+                {storageBackend === "vercel-blob" ? "Vercel Blob store" : "Local store"}
+              </span>
+            ) : null}
+            {lastSyncedAt ? (
+              <span className="text-ink-3">synced {relativeTime(new Date(lastSyncedAt).toISOString(), Date.now())}</span>
+            ) : null}
+          </div>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-        <span
-          title={lastError ?? undefined}
-          className={`inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 font-mono ${tone.text}`}
-        >
-          <span className={`size-1.5 rounded-full ${tone.dot}`} />
-          {tone.label}
-        </span>
-        {storageBackend ? (
-          <span
-            className="rounded-full border border-line bg-surface px-2.5 py-1 font-mono text-muted-foreground"
-            title="Where the hub persists peers and envelopes"
-          >
-            {storageBackend === "vercel-blob" ? "▲ vercel blob" : "local store"}
-          </span>
-        ) : null}
-        <span className="hidden font-mono text-faint sm:inline">
-          {peerCount} peers · {envelopeCount} envelopes
-          {lastSyncedAt ? ` · synced ${relativeTime(new Date(lastSyncedAt).toISOString(), Date.now())}` : ""}
-        </span>
-      </div>
-
-      <div className="ml-auto flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 max-[480px]:w-full">
+        <FinishToggle />
         <IconButton
           label="Refresh mesh"
           onClick={() => {
@@ -333,10 +463,10 @@ function Header({
             setTimeout(() => setSpinning(false), 700);
           }}
         >
-          <RefreshCw className={`size-3.5 ${spinning ? "animate-spin" : ""}`} />
+          <RefreshCw className={cn("size-3.5", spinning && "animate-spin")} />
         </IconButton>
-        <Button type="button" onClick={onConnect} className="rounded-lg">
-          <Plug className="size-3.5" /> Connect clients
+        <Button type="button" onClick={onConnect} className="h-8 rounded-[7px] text-[13px]">
+          <Plug /> Connect clients
         </Button>
       </div>
     </header>
@@ -345,16 +475,17 @@ function Header({
 
 function OfflineNotice({ error, onRetry }: { readonly error: string | null; readonly onRetry: () => void }) {
   return (
-    <div className="absolute bottom-9 left-1/2 z-20 w-[min(440px,calc(100%-24px))] -translate-x-1/2 animate-fade-in rounded-xl border border-bad/30 bg-surface/95 p-3 shadow-2xl backdrop-blur">
-      <p className="text-[12.5px] font-medium text-ink">The hub's mesh routes aren't answering</p>
-      <p className="mt-0.5 text-[11.5px] text-muted-foreground">
-        Start the app with <code className="font-mono text-ink">pnpm dev</code> so <code className="font-mono">withEve</code>{" "}
-        mounts <code className="font-mono">{BRIDGE_ROUTES.hubMeshTopology}</code>. Showing the expected workspace shape meanwhile.
+    <div role="status" className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-[13px]">
+      <p className="min-w-0 flex-1 text-ink-2">
+        <span className="font-semibold text-bad">The hub&apos;s mesh routes are not answering.</span> Start the app with{" "}
+        <code className="font-mono text-[12px] text-ink">pnpm dev</code> so withEve mounts{" "}
+        <code className="font-mono text-[12px]">{BRIDGE_ROUTES.hubMeshTopology}</code>. Showing the expected workspace
+        shape meanwhile.
+        {error ? <span className="block truncate font-mono text-[12px] text-bad">{error}</span> : null}
       </p>
-      {error ? <p className="mt-1 truncate font-mono text-[10.5px] text-bad">{error}</p> : null}
-      <Button type="button" variant="outline" size="sm" onClick={onRetry} className="mt-2">
-        <RefreshCw className="size-3" /> Retry now
-      </Button>
+      <button type="button" onClick={onRetry} className={cn(studioButton, "min-h-7 px-2.5 text-[12.5px]")}>
+        <RefreshCw /> Retry now
+      </button>
     </div>
   );
 }

@@ -36,6 +36,8 @@ export interface MeshActions {
   readonly removePeer: (slug: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   readonly envelopesPaused: boolean;
   readonly setEnvelopesPaused: (paused: boolean) => void;
+  /** Envelopes that arrived while the stream was paused; they land (and pulse) on resume. */
+  readonly heldEnvelopeCount: number;
 }
 
 const POLL_MS = 3000;
@@ -111,7 +113,9 @@ const decodeRegisterResponse = Schema.decodeUnknownOption(RegisterPeerResponseSc
  */
 export function useMesh(onNewEnvelopes: (envelopes: readonly ProtocolEnvelope[]) => void): MeshState & MeshActions {
   const queryClient = useQueryClient();
-  const [envelopesPaused, setEnvelopesPaused] = useState(false);
+  const [envelopesPaused, setPaused] = useState(false);
+  // While paused the table shows this frozen list; polling continues so the held count stays live.
+  const [pausedSnapshot, setPausedSnapshot] = useState<readonly ProtocolEnvelope[] | null>(null);
 
   const topologyQuery = useQuery({
     queryKey: MESH_KEYS.topology,
@@ -126,12 +130,12 @@ export function useMesh(onNewEnvelopes: (envelopes: readonly ProtocolEnvelope[])
   const envelopesQuery = useQuery({
     queryKey: MESH_KEYS.envelopes,
     queryFn: ({ signal }) => getJson(BRIDGE_ROUTES.hubMeshEnvelopes, EnvelopesResponseSchema, signal),
-    enabled: !envelopesPaused,
-    refetchInterval: envelopesPaused ? false : POLL_MS,
+    refetchInterval: POLL_MS,
   });
 
   // Arrival-order hop pulses. Structural sharing keeps `data` referentially stable when a poll
-  // returns the same list, so this only runs when the envelope list actually changed.
+  // returns the same list, so this only runs when the envelope list actually changed. While the
+  // stream is paused nothing is marked seen, so resuming releases the held hops in order.
   const seen = useRef<Set<string> | null>(null);
   const listener = useRef(onNewEnvelopes);
   useEffect(() => {
@@ -145,21 +149,37 @@ export function useMesh(onNewEnvelopes: (envelopes: readonly ProtocolEnvelope[])
       seen.current = new Set(list.map((e) => e.envelopeId));
       return;
     }
+    if (envelopesPaused) return;
     const known = seen.current;
     const fresh = list.filter((e) => !known.has(e.envelopeId)).sort((a, b) => -byNewest(a, b));
     for (const e of fresh) known.add(e.envelopeId);
     if (fresh.length > 0) listener.current(fresh);
-  }, [envelopeData]);
+  }, [envelopeData, envelopesPaused]);
 
-  const envelopes = useMemo(() => [...(envelopeData?.envelopes ?? [])].sort(byNewest), [envelopeData]);
+  const liveEnvelopes = useMemo(() => [...(envelopeData?.envelopes ?? [])].sort(byNewest), [envelopeData]);
+  const liveRef = useRef(liveEnvelopes);
+  useEffect(() => {
+    liveRef.current = liveEnvelopes;
+  });
+  const envelopes = pausedSnapshot ?? liveEnvelopes;
+  const heldEnvelopeCount = useMemo(() => {
+    if (!pausedSnapshot) return 0;
+    const shown = new Set(pausedSnapshot.map((e) => e.envelopeId));
+    return liveEnvelopes.filter((e) => !shown.has(e.envelopeId)).length;
+  }, [pausedSnapshot, liveEnvelopes]);
+
+  const setEnvelopesPaused = useCallback((paused: boolean) => {
+    setPaused(paused);
+    setPausedSnapshot(paused ? liveRef.current : null);
+    track("envelope_stream_toggled", { paused });
+  }, []);
 
   const topology = topologyQuery.data ?? null;
   const peers = peersQuery.data?.peers ?? topology?.peers ?? NO_PEERS;
   const storageBackend =
     peersQuery.data?.storageBackend || topology?.storageBackend || envelopeData?.storageBackend || null;
 
-  // A paused envelope query is idle, not failing; leave it out of the connection verdict.
-  const tracked = envelopesPaused ? [topologyQuery, peersQuery] : [topologyQuery, peersQuery, envelopesQuery];
+  const tracked = [topologyQuery, peersQuery, envelopesQuery];
   const failures = tracked.filter((q) => q.isError);
   const okCount = tracked.filter((q) => q.data !== undefined && !q.isError).length;
   const anySettled = tracked.some((q) => q.data !== undefined || q.isError);
@@ -266,5 +286,6 @@ export function useMesh(onNewEnvelopes: (envelopes: readonly ProtocolEnvelope[])
     removePeer,
     envelopesPaused,
     setEnvelopesPaused,
+    heldEnvelopeCount,
   };
 }

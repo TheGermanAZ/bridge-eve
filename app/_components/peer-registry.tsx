@@ -1,16 +1,15 @@
 "use client";
 
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
-import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
-import { ChevronRight, Link2, LoaderCircle, Plus, Trash2, Zap } from "lucide-react";
+import { ChevronRight, LoaderCircle, Plus, Trash2, Zap } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { slugifyPeerName } from "@/lib/a2a-helpers";
 import type { RegisteredPeer, RegisterPeerRequest } from "@/lib/contracts";
+import { cn } from "@/lib/utils";
 
 import { relativeTime, slugFromUrl, toolNameForSlug } from "./protocol-meta";
-import { CopyButton, JsonView, ProtocolBadge, StatusBadge } from "./ui";
+import { CopyButton, JsonView, StatusBadge, studioButton, studioButtonSm } from "./ui";
 
 export interface PeerPreset {
   readonly slug: string;
@@ -21,7 +20,21 @@ export interface PeerPreset {
 
 type Result = { ok: true } | { ok: false; error: string };
 
+const inputClass =
+  "min-h-8 w-full rounded-md border border-line-strong bg-deck px-2.5 py-1 font-mono text-[12.5px] text-ink placeholder:text-ink-3 aria-invalid:border-bad";
+
+function isExternal(peer: RegisteredPeer): boolean {
+  return peer.status !== "local-built-in";
+}
+
+/**
+ * Collapsible peer registry: every A2A peer the hub can call, its generated `a2a_<slug>` tool, its
+ * Agent Card skills, and a form to register or remove external peers. Register and remove go
+ * through the TanStack mutations in `use-mesh.ts` (remove is optimistic with rollback).
+ */
 export function PeerRegistry({
+  open,
+  onOpenChange,
   peers,
   presets,
   expandedSlug,
@@ -29,6 +42,8 @@ export function PeerRegistry({
   registerPeer,
   removePeer,
 }: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
   readonly peers: readonly RegisteredPeer[];
   readonly presets: readonly PeerPreset[];
   readonly expandedSlug: string | null;
@@ -38,17 +53,17 @@ export function PeerRegistry({
 }) {
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
-  const [slug, setSlug] = useState("");
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const urlInput = useRef<HTMLInputElement>(null);
 
-  const derivedSlug = slug.trim() || (url.trim() ? slugFromUrl(url.trim()) : "");
-  const previewTool = derivedSlug ? toolNameForSlug(derivedSlug) : "a2a_<slug>";
+  const derivedSlug = name.trim() ? slugifyPeerName(name.trim()) : url.trim() ? slugFromUrl(url.trim()) : "";
+  const previewTool = derivedSlug ? toolNameForSlug(derivedSlug) : null;
 
   useEffect(() => {
     if (!notice) return;
-    const t = setTimeout(() => setNotice(null), 2600);
+    const t = setTimeout(() => setNotice(null), 3200);
     return () => clearTimeout(t);
   }, [notice]);
 
@@ -58,7 +73,9 @@ export function PeerRegistry({
     const result = await registerPeer(request);
     setPending(null);
     if (result.ok) {
-      setNotice(`Registered ${request.name ?? request.slug ?? request.url}. The hub probes its Agent Card and exposes ${toolNameForSlug(request.slug ?? slugFromUrl(request.url))}.`);
+      const slug = request.slug ?? slugFromUrl(request.url);
+      setNotice(`Registered ${request.name ?? slug}. The hub probed its Agent Card and exposes ${toolNameForSlug(slug)}.`);
+      onExpand(slug);
       return true;
     }
     setError(result.error);
@@ -68,157 +85,164 @@ export function PeerRegistry({
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmed = url.trim();
-    if (!trimmed) {
-      setError("Enter the peer's A2A endpoint or Agent Card URL.");
-      return;
-    }
+    const fail = (message: string) => {
+      setError(message);
+      urlInput.current?.focus();
+    };
+    if (!trimmed) return fail("Enter the peer's A2A endpoint or Agent Card URL.");
     const isWorkspacePath = trimmed.startsWith("/") && !trimmed.startsWith("//");
     if (!isWorkspacePath) {
       try {
-        new URL(trimmed);
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new Error("scheme");
       } catch {
-        setError("Use an absolute https URL, or a workspace path such as /eve/analyst/v1/a2a.");
-        return;
+        return fail("Use an absolute https URL, or a workspace path such as /eve/analyst/v1/a2a.");
       }
     }
+    const slug = name.trim() ? slugifyPeerName(name.trim()) : undefined;
+    if (slug && peers.some((p) => p.slug === slug)) {
+      return fail(`A peer named ${slug} is already registered. Pick another display name.`);
+    }
     const ok = await submit(
-      {
-        url: trimmed,
-        ...(slug.trim() ? { slug: slug.trim() } : {}),
-        ...(name.trim() ? { name: name.trim() } : {}),
-      },
+      { url: trimmed, ...(slug ? { slug } : {}), ...(name.trim() ? { name: name.trim() } : {}) },
       "form",
     );
     if (ok) {
       setUrl("");
       setName("");
-      setSlug("");
     }
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <form onSubmit={(e) => void onSubmit(e)} className="space-y-2.5 border-b border-line p-4">
-        <label className="block">
-          <span className="mb-1 block text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Peer URL</span>
-          <div className="flex gap-2">
-            <div className="relative min-w-0 flex-1">
-              <Link2 className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" />
-              <Input
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://agent.example.com/eve/v1/a2a  or  /eve/<agent>/v1/a2a"
-                spellCheck={false}
-                autoComplete="off"
-                aria-invalid={error !== null && pending === null ? true : undefined}
-                className="h-9 rounded-lg pr-3 pl-8 font-mono text-[12px]"
-              />
-            </div>
-            <Button type="submit" size="lg" disabled={pending !== null} className="rounded-lg">
-              {pending === "form" ? <LoaderCircle className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
-              Register
-            </Button>
-          </div>
-        </label>
-        <div className="grid grid-cols-2 gap-2">
-          <Input
-            aria-label="Display name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Display name (optional)"
-            className="rounded-lg text-[12px]"
-          />
-          <Input
-            aria-label="Slug"
-            value={slug}
-            onChange={(e) => setSlug(e.target.value)}
-            placeholder={derivedSlug ? `slug · ${derivedSlug}` : "slug (optional)"}
-            spellCheck={false}
-            className="rounded-lg font-mono text-[12px]"
-          />
-        </div>
-        <p className="text-[11px] text-faint">
-          The hub wraps each peer with <code className="text-muted-foreground">defineDynamic</code> as{" "}
-          <code className="rounded bg-raised px-1 py-px font-mono text-p-a2a">{previewTool}</code>
-        </p>
-
-        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <span className="mr-0.5 text-[11px] text-faint">Workspace presets</span>
-          {presets.map((preset) => {
-            const registered = peers.some((p) => p.slug === preset.slug);
-            return (
-              <button
-                key={preset.slug}
-                type="button"
-                title={registered ? `Show ${preset.name}` : `Register ${preset.path}`}
-                disabled={pending !== null && pending !== preset.slug}
-                onClick={() => {
-                  if (registered) {
-                    onExpand(preset.slug);
-                    return;
-                  }
-                  // Relative on purpose: the hub only recognises a built-in workspace member (and
-                  // restores it even when no card is served under its mount) for `/eve/<agent>/…`.
-                  void submit({ url: preset.path, slug: preset.slug, name: preset.name }, preset.slug);
+    <Collapsible
+      open={open}
+      onOpenChange={onOpenChange}
+      className="rounded-lg border border-line-strong bg-panel shadow-panel"
+    >
+      <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left data-open:border-b data-open:border-line">
+        <ChevronRight className="size-3.5 shrink-0 text-ink-3 transition-transform duration-200 group-data-open:rotate-90" />
+        <h2 className="text-[14px] font-semibold">Peer registry</h2>
+        <span className="ml-auto font-mono text-[12px] text-ink-3">{peers.length} registered</span>
+      </CollapsibleTrigger>
+      <CollapsiblePanel className="h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-200 ease-out data-ending-style:h-0 data-starting-style:h-0">
+        <ul className="scroll-quiet max-h-[420px] overflow-y-auto">
+          {peers.length === 0 ? (
+            <li className="border-b border-line px-3 py-3 text-[13px] text-ink-3">
+              No peers registered yet. Wire analyst or verifier with a preset below, or paste any A2A endpoint.
+            </li>
+          ) : (
+            peers.map((peer) => (
+              <PeerRow
+                key={peer.slug}
+                peer={peer}
+                expanded={expandedSlug === peer.slug}
+                onExpandedChange={(isOpen) =>
+                  onExpand(isOpen ? peer.slug : expandedSlug === peer.slug ? null : expandedSlug)
+                }
+                onRemove={async (slug) => {
+                  const result = await removePeer(slug);
+                  if (result.ok) setNotice(`Removed ${slug}. The hub no longer exposes ${toolNameForSlug(slug)}.`);
+                  return result;
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] transition disabled:opacity-40 ${
-                  registered
-                    ? "border-ok/30 bg-ok/5 text-ok hover:border-ok/60"
-                    : "border-line bg-raised text-muted-foreground hover:border-p-a2a/50 hover:text-ink"
-                }`}
-              >
-                {pending === preset.slug ? (
-                  <LoaderCircle className="size-3 animate-spin" />
-                ) : registered ? (
-                  <span className="size-1.5 rounded-full bg-ok" />
-                ) : (
-                  <Zap className="size-3" />
-                )}
-                {preset.path}
-              </button>
-            );
-          })}
-        </div>
+              />
+            ))
+          )}
+        </ul>
 
-        {error ? (
-          <p role="alert" className="animate-fade-in rounded-lg border border-bad/30 bg-bad/5 px-2.5 py-1.5 text-[11.5px] text-bad">
-            {error}
-          </p>
-        ) : null}
-        {notice ? (
-          <p role="status" className="animate-fade-in rounded-lg border border-ok/25 bg-ok/5 px-2.5 py-1.5 text-[11.5px] text-ok">
-            {notice}
-          </p>
-        ) : null}
-      </form>
-
-      <ul className="scroll-quiet min-h-0 flex-1 divide-y divide-line overflow-y-auto">
-        {peers.length === 0 ? (
-          <li className="px-4 py-8 text-center">
-            <p className="text-[12.5px] text-muted-foreground">No peers registered yet.</p>
-            <p className="mt-1 text-[11.5px] text-faint">
-              Use a preset above to wire analyst or verifier in one click, or paste any A2A endpoint.
-            </p>
-          </li>
-        ) : (
-          peers.map((peer) => (
-            <PeerRow
-              key={peer.slug}
-              peer={peer}
-              expanded={expandedSlug === peer.slug}
-              onExpandedChange={(open) => onExpand(open ? peer.slug : expandedSlug === peer.slug ? null : expandedSlug)}
-              onRemove={removePeer}
+        <form onSubmit={(e) => void onSubmit(e)} noValidate className="grid gap-1.5 px-3 py-2.5">
+          <label htmlFor="peer-url" className="text-[12.5px] font-semibold text-ink-2">
+            Register an external A2A peer
+          </label>
+          <input
+            id="peer-url"
+            ref={urlInput}
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://agent.example.com/eve/v1/a2a"
+            spellCheck={false}
+            autoComplete="off"
+            aria-invalid={error !== null ? true : undefined}
+            aria-describedby="peer-tool-preview"
+            className={inputClass}
+          />
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5">
+            <input
+              aria-label="Display name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Display name (optional)"
+              spellCheck={false}
+              autoComplete="off"
+              className={inputClass}
             />
-          ))
-        )}
-      </ul>
-    </div>
+            <button type="submit" disabled={pending !== null} className={studioButton}>
+              {pending === "form" ? <LoaderCircle className="animate-spin" /> : <Plus />}
+              Register peer
+            </button>
+          </div>
+          <p id="peer-tool-preview" className="text-[12.5px] text-ink-3">
+            {previewTool ? (
+              <>
+                The hub will expose this peer as <code className="font-mono text-p-a2a">{previewTool}</code>.
+              </>
+            ) : (
+              <>
+                The hub wraps each peer as a generated tool named <code className="font-mono">a2a_&lt;slug&gt;</code>.
+              </>
+            )}
+          </p>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[12.5px] text-ink-3">Workspace presets</span>
+            {presets.map((preset) => {
+              const registered = peers.some((p) => p.slug === preset.slug);
+              return (
+                <button
+                  key={preset.slug}
+                  type="button"
+                  title={registered ? `Show ${preset.name}` : `Register ${preset.path}: ${preset.blurb}`}
+                  disabled={pending !== null && pending !== preset.slug}
+                  onClick={() => {
+                    if (registered) {
+                      onExpand(preset.slug);
+                      return;
+                    }
+                    // Relative on purpose: the hub only recognises a built-in workspace member (and
+                    // restores it even when no card is served under its mount) for `/eve/<agent>/…`.
+                    void submit({ url: preset.path, slug: preset.slug, name: preset.name }, preset.slug);
+                  }}
+                  className={cn(studioButton, studioButtonSm, "font-mono text-[12px]", registered && "border-ok text-ok")}
+                >
+                  {pending === preset.slug ? (
+                    <LoaderCircle className="animate-spin" />
+                  ) : registered ? (
+                    <span className="size-[7px] rounded-full bg-ok" />
+                  ) : (
+                    <Zap />
+                  )}
+                  {preset.path}
+                </button>
+              );
+            })}
+          </div>
+
+          {error ? (
+            <p role="alert" className="text-[12.5px] text-bad">
+              {error}
+            </p>
+          ) : null}
+          <p role="status" aria-live="polite" className={cn("text-[12.5px] text-ok", !notice && "sr-only")}>
+            {notice ?? ""}
+          </p>
+        </form>
+      </CollapsiblePanel>
+    </Collapsible>
   );
 }
 
 /**
- * One expandable peer card. The ui-sdk Collapsible is controlled by the registry, so the graph's
- * "inspect peer" can open a card from outside; the panel animates `--collapsible-panel-height`.
+ * One expandable peer. The ui-sdk Collapsible is controlled by the registry, so the schematic's
+ * "Inspect Agent Card" can open a peer from outside.
  */
 function PeerRow({
   peer,
@@ -236,13 +260,14 @@ function PeerRow({
   const [error, setError] = useState<string | null>(null);
   const row = useRef<HTMLLIElement>(null);
   const now = Date.now();
+  const external = isExternal(peer);
 
   useEffect(() => {
-    if (expanded) row.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (expanded) row.current?.scrollIntoView({ block: "nearest" });
   }, [expanded]);
   useEffect(() => {
     if (!confirming) return;
-    const t = setTimeout(() => setConfirming(false), 3000);
+    const t = setTimeout(() => setConfirming(false), 4000);
     return () => clearTimeout(t);
   }, [confirming]);
 
@@ -259,143 +284,88 @@ function PeerRow({
     if (!result.ok) setError(result.error);
   }
 
-  const skills = peer.card?.skills ?? [];
+  const skills = peer.card.skills;
 
   return (
-    <li ref={row}>
-      <Collapsible
-        open={expanded}
-        onOpenChange={(open) => onExpandedChange(open)}
-        className="transition-colors hover:bg-raised/40 data-open:bg-raised/60 data-open:hover:bg-raised/60"
-      >
-        <div className="flex items-center gap-2 px-4 py-3">
-          <CollapsibleTrigger
-            aria-label={`${peer.name || peer.slug} details`}
-            className="group flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none"
-          >
-            <ChevronRight className="size-3.5 shrink-0 text-faint transition-transform group-data-open:rotate-90" />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <span className="truncate text-[13px] font-medium text-ink">{peer.name || peer.slug}</span>
-                <ProtocolBadge protocol={peer.protocol} size="xs" />
-              </div>
-              <div className="mt-0.5 flex items-center gap-2 font-mono text-[10.5px] text-faint">
-                <span className="text-p-a2a">{peer.generatedToolName}</span>
-                <span>·</span>
-                <span>
-                  {skills.length} skill{skills.length === 1 ? "" : "s"}
-                </span>
-                <span>·</span>
-                <span title={peer.lastProbedAt}>probed {relativeTime(peer.lastProbedAt, now)}</span>
-              </div>
-            </div>
-          </CollapsibleTrigger>
-          <StatusBadge status={peer.status} />
-          <Button
-            type="button"
-            size="sm"
-            variant={confirming ? "destructive" : "secondary"}
-            onClick={() => void remove()}
-            disabled={removing}
-            aria-label={confirming ? `Confirm removing ${peer.slug}` : `Remove ${peer.slug}`}
-            className={confirming ? "" : "hover:border-bad/40 hover:text-bad"}
-          >
-            {removing ? <LoaderCircle className="size-3 animate-spin" /> : <Trash2 className="size-3" />}
-            {confirming ? "Confirm" : null}
-          </Button>
-        </div>
-        {error ? <p className="px-4 pb-2 text-[11.5px] text-bad">{error}</p> : null}
-
+    <li ref={row} className="border-b border-line">
+      <Collapsible open={expanded} onOpenChange={onExpandedChange}>
+        <CollapsibleTrigger
+          aria-label={`${peer.name || peer.slug} details`}
+          className="group flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-raise"
+        >
+          <ChevronRight className="size-3.5 shrink-0 text-ink-3 transition-transform duration-200 group-data-open:rotate-90" />
+          <strong className="truncate font-semibold">{peer.name || peer.slug}</strong>
+          <span className="truncate font-mono text-[12px] text-p-a2a">{peer.generatedToolName}</span>
+          <span className={cn("ml-auto shrink-0 text-[12px]", external ? "text-warn" : "text-ink-3")}>
+            {external ? "outside trust zone" : "workspace"}
+          </span>
+        </CollapsibleTrigger>
         <CollapsiblePanel className="h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-200 ease-out data-ending-style:h-0 data-starting-style:h-0">
-          <div className="space-y-3 px-4 pb-4">
-            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-lg border border-line bg-canvas p-3 text-[11.5px]">
-              <dt className="text-faint">RPC</dt>
-              <dd className="flex min-w-0 items-center gap-2">
-                <span className="truncate font-mono text-muted-foreground" title={peer.rpcUrl}>
-                  {peer.rpcUrl}
-                </span>
-                <CopyButton value={peer.rpcUrl} label="" className="ml-auto !px-1.5" />
-              </dd>
-              <dt className="text-faint">Card</dt>
-              <dd className="flex min-w-0 items-center gap-2">
-                <a
-                  href={peer.cardUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="truncate font-mono text-muted-foreground underline-offset-2 hover:text-ink hover:underline"
-                >
+          <div className="space-y-2 px-3 pt-0.5 pb-2.5 pl-[34px]">
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[13px]">
+              <dt className="text-ink-3">RPC</dt>
+              <dd className="font-mono text-[12px] [overflow-wrap:anywhere]">{peer.rpcUrl}</dd>
+              <dt className="text-ink-3">Card</dt>
+              <dd className="font-mono text-[12px] [overflow-wrap:anywhere]">
+                <a href={peer.cardUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-p-a2a">
                   {peer.cardUrl}
                 </a>
               </dd>
-              <dt className="text-faint">Tool</dt>
-              <dd className="flex items-center gap-2">
-                <code className="font-mono text-p-a2a">{peer.generatedToolName}</code>
-                <CopyButton value={peer.generatedToolName} label="" className="ml-auto !px-1.5" />
+              <dt className="text-ink-3">Tool</dt>
+              <dd className="font-mono text-[12px]">{peer.generatedToolName}</dd>
+              <dt className="text-ink-3">Version</dt>
+              <dd className="font-mono text-[12px]">{peer.card.version ? `A2A card ${peer.card.version}` : "not stated"}</dd>
+              <dt className="text-ink-3">Status</dt>
+              <dd>
+                <StatusBadge status={peer.status} />{" "}
+                <span className="text-[12px] text-ink-3" title={peer.lastProbedAt}>
+                  probed {relativeTime(peer.lastProbedAt, now)}
+                </span>
               </dd>
-              <dt className="text-faint">Version</dt>
-              <dd className="font-mono text-muted-foreground">{peer.card?.version ?? "—"}</dd>
-              <dt className="text-faint">Registered</dt>
-              <dd className="text-muted-foreground" title={peer.registeredAt}>
-                {relativeTime(peer.registeredAt, now)}
+              <dt className="text-ink-3">Skills</dt>
+              <dd>
+                {skills.length > 0 ? (
+                  <span className="flex flex-wrap gap-1">
+                    {skills.map((skill) => (
+                      <span
+                        key={skill.id}
+                        title={skill.description ?? skill.name}
+                        className="rounded-[4px] border border-line-strong px-1.5 py-px font-mono text-[11.5px] text-ink-2"
+                      >
+                        {skill.id}
+                      </span>
+                    ))}
+                  </span>
+                ) : (
+                  "This Agent Card advertises no skills."
+                )}
               </dd>
             </dl>
-
-            {peer.card?.description ? (
-              <p className="text-[12px] leading-relaxed text-muted-foreground">{peer.card.description}</p>
-            ) : null}
-
-            <Tabs defaultValue="skills" className="space-y-3">
-              <TabsList
-                aria-label={`${peer.name || peer.slug} Agent Card`}
-                className="flex gap-1 rounded-lg border border-line bg-canvas p-0.5 text-[11.5px]"
+            {peer.card.description ? <p className="text-[12.5px] text-ink-2">{peer.card.description}</p> : null}
+            <details className="group/card">
+              <summary className="cursor-pointer text-[12.5px] text-ink-2 hover:text-ink">Agent Card JSON</summary>
+              <div className="mt-1.5">
+                <JsonView value={peer.card} label={`${peer.slug} Agent Card`} maxHeight="12rem" />
+              </div>
+            </details>
+            <div className="flex flex-wrap gap-1.5">
+              <CopyButton value={peer.generatedToolName} label="Copy tool name" />
+              <button
+                type="button"
+                onClick={() => void remove()}
+                disabled={removing}
+                data-agent-confirm=""
+                className={cn(studioButton, studioButtonSm, "border-bad text-bad")}
               >
-                <TabsTab
-                  value="skills"
-                  className="flex-1 rounded-md px-2 py-1 text-faint transition outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50 data-selected:bg-raised data-selected:text-ink data-selected:shadow-sm"
-                >
-                  Skills ({skills.length})
-                </TabsTab>
-                <TabsTab
-                  value="card"
-                  className="flex-1 rounded-md px-2 py-1 text-faint transition outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50 data-selected:bg-raised data-selected:text-ink data-selected:shadow-sm"
-                >
-                  Agent Card JSON
-                </TabsTab>
-              </TabsList>
-              <TabsPanel value="skills" className="outline-none">
-                {skills.length === 0 ? (
-                  <p className="text-[11.5px] text-faint">This Agent Card advertises no skills.</p>
-                ) : (
-                  <ul className="space-y-1.5">
-                    {skills.map((skill) => (
-                      <li key={skill.id} className="rounded-lg border border-line bg-canvas px-3 py-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[12px] font-medium text-ink">{skill.name}</span>
-                          <code className="font-mono text-[10px] text-faint">{skill.id}</code>
-                        </div>
-                        {skill.description ? (
-                          <p className="mt-0.5 text-[11.5px] leading-relaxed text-muted-foreground">
-                            {skill.description}
-                          </p>
-                        ) : null}
-                        {skill.tags && skill.tags.length > 0 ? (
-                          <div className="mt-1.5 flex flex-wrap gap-1">
-                            {skill.tags.map((tag) => (
-                              <span key={tag} className="rounded bg-raised px-1.5 py-px font-mono text-[10px] text-faint">
-                                {tag}
-                              </span>
-                            ))}
-                          </div>
-                        ) : null}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </TabsPanel>
-              <TabsPanel value="card" className="outline-none">
-                <JsonView value={peer.card} />
-              </TabsPanel>
-            </Tabs>
+                {removing ? <LoaderCircle className="animate-spin" /> : <Trash2 />}
+                {confirming ? `Confirm removing ${peer.name || peer.slug}` : "Remove peer"}
+              </button>
+            </div>
+            {error ? (
+              <p role="alert" className="text-[12.5px] text-bad">
+                {error}
+              </p>
+            ) : null}
           </div>
         </CollapsiblePanel>
       </Collapsible>

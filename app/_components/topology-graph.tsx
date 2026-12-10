@@ -1,400 +1,382 @@
 "use client";
 
-import { Bot, Braces, Cpu, Globe, Network, Server, SquareTerminal, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { MessageSquare, Play, Search, ShieldAlert, SquareTerminal, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, type KeyboardEvent, type ReactNode } from "react";
 
-import type { ProtocolEnvelope, ProtocolKind } from "@/lib/contracts";
+import { BRIDGE_ROUTES, type ProtocolEnvelope, type ProtocolKind } from "@/lib/contracts";
+import { cn } from "@/lib/utils";
 
+import type { ConnectTab } from "./connect-drawer";
 import {
-  GRAPH_HEIGHT,
-  GRAPH_WIDTH,
+  envelopesOnEdge,
+  LEGEND_ORIGIN,
+  nodeLanes,
   routeEnvelope,
+  TRUST_ZONE,
+  type GraphEdge,
   type GraphNode,
   type HopSegment,
   type MeshGraph,
 } from "./mesh-graph";
-import { PROTOCOLS, protocolMeta } from "./protocol-meta";
-import { ProtocolBadge, StatusBadge } from "./ui";
+import { protocolMeta, shortEnvelopeId } from "./protocol-meta";
+import { ProtocolBadge, studioButton, studioButtonSm } from "./ui";
 
 export interface HopPulse {
   readonly key: string;
   readonly envelope: ProtocolEnvelope;
 }
 
-const SEGMENT_MS = 820;
+export type SchematicSelection = { readonly kind: "node" | "edge"; readonly id: string } | null;
+
+/** What the ctx.ask gate on a cross-boundary trace currently shows. */
+export type GateState = "idle" | "held" | "fwd" | "denied";
+
+const GATE_LABEL: Record<GateState, string> = {
+  idle: "ctx.ask gate",
+  held: "ctx.ask held",
+  fwd: "ctx.ask approved",
+  denied: "ctx.ask denied",
+};
+
+const SEGMENT_MS = 900;
+
+const LEGEND: readonly { protocol: ProtocolKind; label: string }[] = [
+  { protocol: "a2a", label: "A2A" },
+  { protocol: "mcp", label: "MCP" },
+  { protocol: "acp", label: "ACP stdio" },
+  { protocol: "remote-eve", label: "Remote-Eve" },
+  { protocol: "web", label: "Web" },
+];
+
+function activate(event: KeyboardEvent, run: () => void) {
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    event.stopPropagation();
+    run();
+  }
+}
 
 export function TopologyGraph({
   graph,
   pulses,
   onPulseDone,
   protocolFilter,
-  onToggleProtocol,
-  onInspectPeer,
-  onConnectClient,
-  onFocusChat,
+  selection,
+  onSelect,
+  gateState,
+  onGate,
 }: {
   readonly graph: MeshGraph;
   readonly pulses: readonly HopPulse[];
   readonly onPulseDone: (key: string) => void;
   readonly protocolFilter: ProtocolKind | null;
-  readonly onToggleProtocol: (protocol: ProtocolKind) => void;
-  readonly onInspectPeer: (slug: string) => void;
-  readonly onConnectClient: (protocol: ProtocolKind) => void;
-  readonly onFocusChat: () => void;
+  readonly selection: SchematicSelection;
+  readonly onSelect: (selection: SchematicSelection) => void;
+  readonly gateState: GateState;
+  readonly onGate: () => void;
 }) {
-  const [hovered, setHovered] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
   const pathRefs = useRef(new Map<string, SVGPathElement>());
 
-  const selectedNode = selected ? graph.byId.get(selected) : undefined;
-  useEffect(() => {
-    if (selected && !graph.byId.has(selected)) setSelected(null);
-  }, [graph, selected]);
-
   const routed = useMemo(
-    () =>
-      pulses.map((pulse) => ({
-        pulse,
-        segments: routeEnvelope(graph, pulse.envelope),
-      })),
+    () => pulses.map((pulse) => ({ pulse, segments: routeEnvelope(graph, pulse.envelope) })),
     [graph, pulses],
   );
 
   // Pulses that cannot be routed (unknown nodes) finish immediately so the queue never stalls.
   useEffect(() => {
-    for (const { pulse, segments } of routed) {
-      if (segments.length === 0) onPulseDone(pulse.key);
-    }
+    for (const { pulse, segments } of routed) if (segments.length === 0) onPulseDone(pulse.key);
   }, [routed, onPulseDone]);
 
-  const hotEdges = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const { pulse, segments } of routed) {
-      for (const s of segments) map.set(s.edgeId, protocolMeta(pulse.envelope.protocol).color);
-    }
-    return map;
-  }, [routed]);
-  const hotNodes = useMemo(() => {
-    const set = new Set<string>();
-    for (const { segments } of routed) for (const s of segments) set.add(s.arriveAt);
-    return set;
-  }, [routed]);
-
-  const focus = hovered ?? selected;
-  const isEdgeLit = (from: string, to: string) => focus === null || focus === from || focus === to;
+  const hotEdges = useMemo(() => new Set(routed.flatMap(({ segments }) => segments.map((s) => s.edgeId))), [routed]);
+  const hotNodes = useMemo(() => new Set(routed.flatMap(({ segments }) => segments.map((s) => s.arriveAt))), [routed]);
 
   const registerPath = useCallback((id: string, el: SVGPathElement | null) => {
     if (el) pathRefs.current.set(id, el);
     else pathRefs.current.delete(id);
   }, []);
 
+  const toggle = (kind: "node" | "edge", id: string) =>
+    onSelect(selection?.kind === kind && selection.id === id ? null : { kind, id });
+
+  const zoneHeight = graph.height - TRUST_ZONE.y - 10;
+
   return (
-    <div className="relative h-full min-h-[340px] w-full overflow-hidden mesh-grid">
-      {/* Legend doubles as the protocol filter shared with the envelope stream. */}
-      <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5">
-        {PROTOCOLS.map((p) => {
-          const active = protocolFilter === p;
-          const dimmed = protocolFilter !== null && !active;
-          return (
-            <button
-              key={p}
-              type="button"
-              onClick={() => onToggleProtocol(p)}
-              aria-pressed={active}
-              title={`${active ? "Clear" : "Filter envelopes by"} ${p}`}
-              className={`rounded-full transition focus-visible:ring-2 focus-visible:ring-p-a2a/50 focus-visible:outline-none ${
-                dimmed ? "opacity-35 hover:opacity-80" : "opacity-100"
-              } ${active ? "ring-1 ring-ink/30" : ""}`}
-            >
-              <ProtocolBadge protocol={p} size="xs" />
-            </button>
-          );
-        })}
-      </div>
-
+    <div className="scroll-quiet overflow-x-auto rounded-t-lg border-b border-line bg-deck">
       <svg
-        viewBox={`0 0 ${GRAPH_WIDTH} ${GRAPH_HEIGHT}`}
-        className="h-full w-full select-none"
-        role="img"
-        aria-label="Protocol mesh topology"
-        onClick={() => setSelected(null)}
+        viewBox={`0 0 ${graph.width} ${graph.height}`}
+        className="schem block h-auto w-full min-w-[600px] select-none"
+        role="group"
+        aria-label="Protocol schematic. Select a node or trace to inspect it."
+        onClick={() => onSelect(null)}
       >
-        <defs>
-          <filter id="hop-glow" x="-200%" y="-200%" width="500%" height="500%">
-            <feGaussianBlur stdDeviation="4" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-          <linearGradient id="hub-fill" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stopColor="#18181d" />
-            <stop offset="100%" stopColor="#0d0d10" />
-          </linearGradient>
-        </defs>
+        <rect
+          className="encl"
+          x={TRUST_ZONE.x}
+          y={TRUST_ZONE.y}
+          width={TRUST_ZONE.right - TRUST_ZONE.x}
+          height={zoneHeight}
+          rx={4}
+        />
+        <text className="zone" x={TRUST_ZONE.x + 12} y={TRUST_ZONE.y + 19}>
+          Workspace trust zone
+        </text>
 
-        {/* Column captions */}
-        {[
-          { x: 118, label: "CLIENTS" },
-          { x: 500, label: "COORDINATOR" },
-          { x: 868, label: "A2A AGENTS & PEERS" },
-        ].map((c) => (
-          <text
-            key={c.label}
-            x={c.x}
-            y={GRAPH_HEIGHT - 12}
-            textAnchor="middle"
-            className="fill-faint font-mono text-[10px] tracking-[0.18em]"
-          >
-            {c.label}
-          </text>
-        ))}
-
-        {/* Edges */}
-        {graph.edges.map((edge) => {
-          const meta = protocolMeta(edge.protocol);
-          const hot = hotEdges.get(edge.id);
-          const lit = isEdgeLit(edge.from, edge.to);
-          const filteredOut = protocolFilter !== null && edge.protocol !== protocolFilter;
-          const opacity = hot ? 1 : filteredOut ? 0.12 : lit ? (edge.active ? 0.62 : 0.3) : 0.14;
-          return (
-            <g key={edge.id}>
-              <path
-                ref={(el) => registerPath(edge.id, el)}
-                d={edge.d}
-                fill="none"
-                stroke={hot ?? meta.color}
-                strokeOpacity={opacity}
-                strokeWidth={hot ? 2 : 1.25}
-                strokeDasharray={edge.active ? undefined : "4 5"}
-                className="transition-[stroke-opacity,stroke-width] duration-300"
-              />
-              {edge.active && lit && !filteredOut ? (
-                <path
-                  d={edge.d}
-                  fill="none"
-                  stroke={meta.color}
-                  strokeOpacity={0.35}
-                  strokeWidth={1.25}
-                  strokeDasharray="2 14"
-                  className="animate-dash"
-                />
-              ) : null}
-            </g>
-          );
-        })}
-
-        {/* Edge labels at curve midpoints */}
-        {graph.edges.map((edge) => {
-          const from = graph.byId.get(edge.from)!;
-          const to = graph.byId.get(edge.to)!;
-          if (!isEdgeLit(edge.from, edge.to) || focus === null) return null;
-          const x = (from.x + to.x) / 2;
-          const y = (from.y + to.y) / 2;
-          const label = edge.label || edge.protocol;
-          return (
-            <g key={`label-${edge.id}`} transform={`translate(${x} ${y})`} className="animate-fade-in">
-              <rect
-                x={-(label.length * 3.4 + 8)}
-                y={-9}
-                width={label.length * 6.8 + 16}
-                height={18}
-                rx={9}
-                fill="#0b0b0d"
-                stroke={protocolMeta(edge.protocol).color}
-                strokeOpacity={0.4}
-              />
-              <text
-                textAnchor="middle"
-                dy={3.5}
-                className="font-mono text-[10px]"
-                fill={protocolMeta(edge.protocol).color}
-              >
-                {label}
+        <g className="legend" transform={`translate(${LEGEND_ORIGIN.x} ${LEGEND_ORIGIN.y})`} aria-hidden>
+          {LEGEND.map((l, i) => (
+            <g key={l.protocol}>
+              <path d={`M0 ${i * 18}h26`} className={`trace l-${l.protocol}`} />
+              <text x={34} y={i * 18 + 4}>
+                {l.label}
               </text>
             </g>
-          );
-        })}
+          ))}
+        </g>
 
-        {/* Nodes */}
-        {graph.nodes.map((node) => (
-          <NodeCard
-            key={node.id}
-            node={node}
-            hot={hotNodes.has(node.id)}
-            dimmed={focus !== null && focus !== node.id && !isNeighbor(graph, focus, node.id)}
-            selected={selected === node.id}
-            onHover={setHovered}
-            onSelect={(id) => setSelected((cur) => (cur === id ? null : id))}
-          />
-        ))}
-
-        {/* Hop pulses */}
-        {routed.map(({ pulse, segments }) =>
-          segments.map((segment, i) => (
-            <HopDot
-              key={`${pulse.key}:${i}`}
-              segment={segment}
-              color={protocolMeta(pulse.envelope.protocol).color}
-              delayMs={i * SEGMENT_MS}
-              pathRefs={pathRefs}
-              onDone={i === segments.length - 1 ? () => onPulseDone(pulse.key) : undefined}
+        <g>
+          {graph.edges.map((edge) => (
+            <EdgeTrace
+              key={edge.id}
+              edge={edge}
+              graph={graph}
+              hot={hotEdges.has(edge.id)}
+              selected={selection?.kind === "edge" && selection.id === edge.id}
+              dimmed={protocolFilter !== null && edge.protocol !== protocolFilter}
+              registerPath={registerPath}
+              onSelect={() => toggle("edge", edge.id)}
             />
-          )),
-        )}
-      </svg>
+          ))}
+        </g>
 
-      {selectedNode ? (
-        <NodeInspector
-          node={selectedNode}
-          graph={graph}
-          onClose={() => setSelected(null)}
-          onInspectPeer={onInspectPeer}
-          onConnectClient={onConnectClient}
-          onFocusChat={onFocusChat}
-        />
-      ) : (
-        <p className="pointer-events-none absolute top-3.5 right-3 hidden font-mono text-[10.5px] text-faint md:block">
-          click a node to inspect · legend filters envelopes
-        </p>
-      )}
+        <g>
+          {graph.nodes.map((node) => (
+            <NodeBox
+              key={node.id}
+              node={node}
+              hot={hotNodes.has(node.id)}
+              selected={selection?.kind === "node" && selection.id === node.id}
+              dimmed={protocolFilter !== null && !nodeLanes(graph, node).has(protocolFilter)}
+              onSelect={() => toggle("node", node.id)}
+            />
+          ))}
+        </g>
+
+        {graph.edges
+          .filter((e) => e.gate)
+          .map((edge) => (
+            <Gate
+              key={`gate:${edge.id}`}
+              x={edge.gate!.x}
+              y={edge.gate!.y}
+              state={gateState}
+              peer={graph.byId.get(edge.to)?.label ?? edge.to}
+              dimmed={protocolFilter !== null && edge.protocol !== protocolFilter}
+              onActivate={onGate}
+            />
+          ))}
+
+        <g aria-hidden className="pointer-events-none">
+          {routed.map(({ pulse, segments }) =>
+            segments.map((segment, i) => (
+              <HopDot
+                key={`${pulse.key}:${i}`}
+                segment={segment}
+                color={protocolMeta(pulse.envelope.protocol).color}
+                delayMs={i * SEGMENT_MS}
+                pathRefs={pathRefs}
+                onDone={i === segments.length - 1 ? () => onPulseDone(pulse.key) : undefined}
+              />
+            )),
+          )}
+        </g>
+      </svg>
     </div>
   );
 }
 
-function isNeighbor(graph: MeshGraph, a: string, b: string): boolean {
-  return graph.edges.some((e) => (e.from === a && e.to === b) || (e.from === b && e.to === a));
+function EdgeTrace({
+  edge,
+  graph,
+  hot,
+  selected,
+  dimmed,
+  registerPath,
+  onSelect,
+}: {
+  readonly edge: GraphEdge;
+  readonly graph: MeshGraph;
+  readonly hot: boolean;
+  readonly selected: boolean;
+  readonly dimmed: boolean;
+  readonly registerPath: (id: string, el: SVGPathElement | null) => void;
+  readonly onSelect: () => void;
+}) {
+  const from = graph.byId.get(edge.from)?.name ?? edge.from;
+  const to = graph.byId.get(edge.to)?.name ?? edge.to;
+  return (
+    <g
+      className={cn("edge", hot && "hot", selected && "sel", dimmed && "dim")}
+      role="button"
+      tabIndex={0}
+      aria-pressed={selected}
+      aria-label={`${from} to ${to}, ${protocolMeta(edge.protocol).label} trace at ${edge.pin.text}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onSelect();
+      }}
+      onKeyDown={(event) => activate(event, onSelect)}
+    >
+      <path
+        ref={(el) => registerPath(edge.id, el)}
+        className={`trace l-${edge.protocol}`}
+        d={edge.d}
+        style={edge.active ? undefined : { opacity: 0.45 }}
+      />
+      <path className="hit" d={edge.d} />
+      <text className="pin" x={edge.pin.x} y={edge.pin.y}>
+        {edge.pin.text}
+      </text>
+    </g>
+  );
 }
 
-function nodeIcon(node: GraphNode): ReactNode {
-  const cls = "size-[14px]";
-  if (node.kind === "hub") return <Network className="size-[18px]" />;
-  if (node.kind === "client") {
-    if (node.protocols.includes("acp")) return <SquareTerminal className={cls} />;
-    if (node.protocols.includes("mcp")) return <Braces className={cls} />;
-    return <Globe className={cls} />;
-  }
-  if (node.kind === "workspace-agent") return <Cpu className={cls} />;
-  return node.peer?.protocol === "remote-eve" ? <Server className={cls} /> : <Bot className={cls} />;
+function statusFill(node: GraphNode): string {
+  if (node.status === "unreachable") return "var(--deny)";
+  if (node.external) return "var(--warn)";
+  return "var(--ok)";
 }
 
-function NodeCard({
+function NodeBox({
   node,
   hot,
-  dimmed,
   selected,
-  onHover,
+  dimmed,
   onSelect,
 }: {
   readonly node: GraphNode;
   readonly hot: boolean;
-  readonly dimmed: boolean;
   readonly selected: boolean;
-  readonly onHover: (id: string | null) => void;
-  readonly onSelect: (id: string) => void;
+  readonly dimmed: boolean;
+  readonly onSelect: () => void;
 }) {
   const isHub = node.kind === "hub";
-  const accent =
-    node.status === "unreachable"
-      ? "var(--color-bad)"
-      : protocolMeta(isHub ? "a2a" : (node.protocols[0] ?? "web")).color;
-  const x = node.x - node.w / 2;
-  const y = node.y - node.h / 2;
-  const label = node.label.length > 20 ? `${node.label.slice(0, 19)}…` : node.label;
-  const subtitle = node.subtitle.length > 24 ? `${node.subtitle.slice(0, 23)}…` : node.subtitle;
-
+  const tall = node.h > 44;
   return (
     <g
+      className={cn("node", node.external && "ext", selected && "sel", hot && "hot", dimmed && "dim")}
       role="button"
       tabIndex={0}
-      aria-label={`${node.label} (${node.kind})`}
       aria-pressed={selected}
-      className="cursor-pointer outline-none transition-opacity duration-300"
-      style={{ opacity: dimmed ? 0.35 : 1 }}
-      onMouseEnter={() => onHover(node.id)}
-      onMouseLeave={() => onHover(null)}
-      onFocus={() => onHover(node.id)}
-      onBlur={() => onHover(null)}
+      aria-label={`${node.label}, ${node.role}${node.status === "unreachable" ? ", unreachable" : ""}`}
       onClick={(event) => {
         event.stopPropagation();
-        onSelect(node.id);
+        onSelect();
       }}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onSelect(node.id);
-        }
-      }}
+      onKeyDown={(event) => activate(event, onSelect)}
     >
-      {hot ? (
-        <rect
-          x={x}
-          y={y}
-          width={node.w}
-          height={node.h}
-          rx={isHub ? 16 : 12}
+      <rect className="frame" x={node.x} y={node.y} width={node.w} height={node.h} rx={5} />
+      {isHub ? (
+        <>
+          {node.ports.map((port, i) => (
+            <g key={`${port.side}:${i}`}>
+              <path
+                className="tick"
+                d={port.side === "left" ? `M${node.x} ${port.y} h7` : `M${node.x + node.w} ${port.y} h-7`}
+              />
+              <text
+                className="port"
+                x={port.side === "left" ? node.x + 11 : node.x + node.w - 11}
+                y={port.y + 4}
+                textAnchor={port.side === "left" ? "start" : "end"}
+              >
+                {port.label}
+              </text>
+            </g>
+          ))}
+          <text className="nm" x={node.cx} y={node.y + 22} textAnchor="middle">
+            hub
+          </text>
+          <text className="rl" x={node.cx} y={node.y + node.h - 12} textAnchor="middle">
+            coordinator
+          </text>
+        </>
+      ) : (
+        <>
+          <text className="nm" x={node.x + 10} y={node.y + (tall ? 22 : 18)} style={node.external ? { fontSize: 12 } : undefined}>
+            {node.name}
+          </text>
+          <text className="rl" x={node.x + 10} y={node.y + (tall ? 39 : 33)}>
+            {node.role}
+          </text>
+          {node.host ? (
+            <text x={node.x} y={node.y + node.h + 15}>
+              {node.host}
+            </text>
+          ) : null}
+        </>
+      )}
+      <circle className="st" cx={node.x + node.w - 9} cy={node.y + 9} r={3.5} style={{ fill: statusFill(node) }} />
+    </g>
+  );
+}
+
+function Gate({
+  x,
+  y,
+  state,
+  peer,
+  dimmed,
+  onActivate,
+}: {
+  readonly x: number;
+  readonly y: number;
+  readonly state: GateState;
+  readonly peer: string;
+  readonly dimmed: boolean;
+  readonly onActivate: () => void;
+}) {
+  return (
+    <g
+      className={cn("gate", dimmed && "dim")}
+      data-state={state}
+      transform={`translate(${x} ${y})`}
+      role="button"
+      tabIndex={0}
+      aria-label={`${GATE_LABEL[state]} for ${peer}. Review the approval.`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onActivate();
+      }}
+      onKeyDown={(event) => activate(event, onActivate)}
+    >
+      <rect className="ring" x={-10} y={-10} width={20} height={20} transform="rotate(45)" />
+      <rect className="d" x={-10} y={-10} width={20} height={20} transform="rotate(45)" />
+      {state === "held" ? (
+        <path d="M-3 -4.5v9M3 -4.5v9" stroke="var(--warn)" strokeWidth={2} strokeLinecap="round" />
+      ) : state === "fwd" ? (
+        <path
+          d="M-4.5 .5l3 3L4.8 -3.5"
           fill="none"
-          stroke={accent}
+          stroke="var(--ok)"
           strokeWidth={2}
-          className="svg-node animate-pulse-ring"
+          strokeLinecap="round"
+          strokeLinejoin="round"
         />
-      ) : null}
-      <rect
-        x={x}
-        y={y}
-        width={node.w}
-        height={node.h}
-        rx={isHub ? 16 : 12}
-        fill={isHub ? "url(#hub-fill)" : "#0e0e11"}
-        stroke={selected || hot ? accent : "#2c2c33"}
-        strokeOpacity={selected || hot ? 0.9 : 1}
-        strokeWidth={selected ? 1.5 : 1}
-        className="transition-[stroke] duration-300"
-      />
-      <rect x={x + 10} y={node.y - 1 - (isHub ? 13 : 10)} width={isHub ? 26 : 20} height={isHub ? 26 : 20} rx={6} fill={accent} fillOpacity={0.12} />
-      <foreignObject
-        x={x + 10}
-        y={node.y - 1 - (isHub ? 13 : 10)}
-        width={isHub ? 26 : 20}
-        height={isHub ? 26 : 20}
-        className="pointer-events-none"
-      >
-        <div className="flex h-full w-full items-center justify-center" style={{ color: accent }}>
-          {nodeIcon(node)}
-        </div>
-      </foreignObject>
-      <text
-        x={x + (isHub ? 46 : 38)}
-        y={node.y - (node.h > 44 ? 3 : 0)}
-        className={`fill-ink ${isHub ? "text-[15px] font-semibold" : "text-[12.5px] font-medium"}`}
-      >
-        {label}
+      ) : state === "denied" ? (
+        <path d="M-3.8 -3.8l7.6 7.6M3.8 -3.8l-7.6 7.6" stroke="var(--deny)" strokeWidth={2} strokeLinecap="round" />
+      ) : (
+        <circle r={2.5} fill="var(--ink-3)" />
+      )}
+      <text className="glbl" x={-14} y={-18} textAnchor="end">
+        {GATE_LABEL[state]}
       </text>
-      {node.h > 44 ? (
-        <text x={x + (isHub ? 46 : 38)} y={node.y + 13} className="fill-muted-foreground font-mono text-[9.5px]">
-          {subtitle}
-        </text>
-      ) : null}
-      <circle
-        cx={x + node.w - 12}
-        cy={y + 12}
-        r={3}
-        fill={
-          node.status === "unreachable"
-            ? "var(--color-bad)"
-            : node.status === "local-built-in"
-              ? "var(--color-p-a2a)"
-              : "var(--color-ok)"
-        }
-      />
     </g>
   );
 }
 
 /**
- * One glowing dot traveling an edge. Driven by rAF + getPointAtLength rather than SMIL
- * `<animateMotion>`, whose `begin` is relative to document load and misfires for nodes inserted
- * after the fact.
+ * One dot traveling a trace. Driven by rAF + getPointAtLength rather than SMIL `<animateMotion>`,
+ * whose `begin` is relative to document load and misfires for nodes inserted after the fact.
+ * Under reduced motion the trace still lights up (via `.hot`), but the dot does not travel.
  */
 function HopDot({
   segment,
@@ -422,20 +404,23 @@ function HopDot({
       done.current?.();
       return;
     }
-    const total = path.getTotalLength();
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const duration = reduced ? 1 : SEGMENT_MS;
+    if (reduced) {
+      const t = setTimeout(() => done.current?.(), delayMs + 700);
+      return () => clearTimeout(t);
+    }
+    const total = path.getTotalLength();
     let raf = 0;
     let start: number | undefined;
     g.style.opacity = "0";
     const tick = (now: number) => {
       start ??= now + delayMs;
-      const t = Math.min(1, Math.max(0, (now - start) / duration));
+      const t = Math.min(1, Math.max(0, (now - start) / SEGMENT_MS));
       if (now >= start) {
         const eased = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
         const point = path.getPointAtLength((segment.reverse ? 1 - eased : eased) * total);
         g.setAttribute("transform", `translate(${point.x} ${point.y})`);
-        g.style.opacity = String(t > 0.92 ? (1 - t) / 0.08 : 1);
+        g.style.opacity = String(t > 0.9 ? (1 - t) / 0.1 : 1);
       }
       if (t < 1) raf = requestAnimationFrame(tick);
       else done.current?.();
@@ -447,96 +432,208 @@ function HopDot({
   }, [segment.edgeId, segment.reverse, delayMs, pathRefs]);
 
   return (
-    <g ref={dot} style={{ opacity: 0 }} filter="url(#hop-glow)" className="pointer-events-none">
-      <circle r={7} fill={color} fillOpacity={0.22} />
-      <circle r={3.5} fill={color} />
+    <g ref={dot} style={{ opacity: 0 }}>
+      <circle r={8} fill={color} fillOpacity={0.22} />
+      <circle r={4} fill={color} />
     </g>
   );
 }
 
-function NodeInspector({
-  node,
-  graph,
-  onClose,
-  onInspectPeer,
-  onConnectClient,
-  onFocusChat,
-}: {
-  readonly node: GraphNode;
-  readonly graph: MeshGraph;
-  readonly onClose: () => void;
-  readonly onInspectPeer: (slug: string) => void;
-  readonly onConnectClient: (protocol: ProtocolKind) => void;
-  readonly onFocusChat: () => void;
-}) {
-  const links = graph.edges.filter((e) => e.from === node.id || e.to === node.id);
+/* ---------- selection strip ---------- */
+
+const CLIENT_COPY: Record<ProtocolKind, { desc: string; tab?: ConnectTab; action: string }> = {
+  acp: {
+    desc: "Editor session. Zed launches eve acp as a stdio subprocess and bridges ACP onto the hub.",
+    tab: "acp",
+    action: "Show ACP snippet",
+  },
+  mcp: {
+    desc: "Claude Code, Cursor or any Streamable HTTP MCP client calling hub tools.",
+    tab: "mcp",
+    action: "Show MCP snippet",
+  },
+  web: { desc: "People chatting with the hub in this studio.", action: "Message hub" },
+  a2a: { desc: "An A2A client calling the hub's JSON-RPC endpoint.", tab: "a2a", action: "Show Agent Card" },
+  "remote-eve": { desc: "A remote eve session delegating to the hub.", tab: "a2a", action: "Show Agent Card" },
+};
+
+function Endpoints({ items }: { readonly items: readonly (readonly [string, string])[] }) {
   return (
-    <div className="absolute right-3 bottom-3 z-10 w-[min(320px,calc(100%-24px))] animate-fade-in rounded-xl border border-line-strong bg-raised/95 p-3 shadow-2xl backdrop-blur">
-      <div className="flex items-start gap-2">
-        <div className="min-w-0">
-          <p className="truncate text-[13px] font-medium text-ink">{node.label}</p>
-          <p className="font-mono text-[10.5px] text-faint">
-            {node.kind} · {node.id}
-          </p>
-        </div>
-        <div className="ml-auto flex items-center gap-1.5">
-          <StatusBadge status={node.status} />
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close inspector"
-            className="rounded-md p-1 text-faint transition hover:bg-line hover:text-ink"
-          >
-            <X className="size-3.5" />
-          </button>
-        </div>
-      </div>
-      <div className="mt-2 flex flex-wrap gap-1">
-        {node.protocols.map((p) => (
-          <ProtocolBadge key={p} protocol={p} size="xs" />
-        ))}
-      </div>
-      <p className="mt-2 text-[11.5px] text-muted-foreground">
-        {links.length} link{links.length === 1 ? "" : "s"}:{" "}
-        {links
-          .map((e) => (e.from === node.id ? `→ ${graph.byId.get(e.to)?.label}` : `← ${graph.byId.get(e.from)?.label}`))
-          .join(", ")}
-      </p>
-      {node.peer ? (
-        <p className="mt-1 truncate font-mono text-[10.5px] text-faint" title={node.peer.rpcUrl}>
-          {node.peer.rpcUrl}
-        </p>
-      ) : null}
-      <div className="mt-3 flex gap-1.5">
-        {node.kind === "client" ? (
-          <InspectorAction onClick={() => onConnectClient(node.protocols[0] ?? "web")}>
-            {node.protocols.includes("web") ? "Open hub chat" : "Show connect snippet"}
-          </InspectorAction>
-        ) : null}
-        {node.kind === "hub" ? (
-          <>
-            <InspectorAction onClick={onFocusChat}>Message hub</InspectorAction>
-            <InspectorAction onClick={() => onConnectClient("a2a")}>Hub agent card</InspectorAction>
-          </>
-        ) : null}
-        {node.kind === "workspace-agent" || node.kind === "external-a2a" ? (
-          <InspectorAction onClick={() => onInspectPeer(node.id)}>
-            {node.peer ? "Inspect agent card" : "Register as peer"}
-          </InspectorAction>
-        ) : null}
-      </div>
+    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[12px] [overflow-wrap:anywhere] text-ink-2">
+      {items.map(([k, v]) => (
+        <span key={`${k}:${v}`}>
+          <b className="font-semibold text-ink">{k}</b> {v}
+        </span>
+      ))}
     </div>
   );
 }
 
-function InspectorAction({ children, onClick }: { readonly children: ReactNode; readonly onClick: () => void }) {
+function StripButton({
+  children,
+  onClick,
+  ghost,
+}: {
+  readonly children: ReactNode;
+  readonly onClick: () => void;
+  readonly ghost?: boolean;
+}) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="rounded-md border border-line-strong bg-surface px-2.5 py-1 text-[11.5px] text-ink transition hover:border-faint focus-visible:ring-2 focus-visible:ring-p-a2a/50 focus-visible:outline-none"
-    >
+    <button type="button" onClick={onClick} className={cn(studioButton, studioButtonSm, ghost && "bg-transparent")}>
       {children}
     </button>
+  );
+}
+
+export function SelectionStrip({
+  graph,
+  selection,
+  envelopes,
+  origin,
+  gateState,
+  onClear,
+  onConnect,
+  onFocusChat,
+  onInspectPeer,
+  onInspectEnvelope,
+  onReplayEdge,
+  onReviewApproval,
+}: {
+  readonly graph: MeshGraph;
+  readonly selection: SchematicSelection;
+  readonly envelopes: readonly ProtocolEnvelope[];
+  readonly origin: string;
+  readonly gateState: GateState;
+  readonly onClear: () => void;
+  readonly onConnect: (tab: ConnectTab) => void;
+  readonly onFocusChat: () => void;
+  readonly onInspectPeer: (slug: string) => void;
+  readonly onInspectEnvelope: (envelopeId: string) => void;
+  readonly onReplayEdge: (edgeId: string) => void;
+  readonly onReviewApproval: () => void;
+}) {
+  const clear = (
+    <StripButton ghost onClick={onClear}>
+      <X /> Clear selection
+    </StripButton>
+  );
+
+  let body: ReactNode;
+  const node = selection?.kind === "node" ? graph.byId.get(selection.id) : undefined;
+  const edge = selection?.kind === "edge" ? graph.edges.find((e) => e.id === selection.id) : undefined;
+
+  if (node) {
+    let desc: string;
+    let eps: (readonly [string, string])[];
+    const actions: ReactNode[] = [];
+    if (node.kind === "client") {
+      const lane = node.protocols[0] ?? "web";
+      const copy = CLIENT_COPY[lane];
+      desc = copy.desc;
+      eps = [
+        [protocolMeta(lane).label, lane === "acp" ? `eve acp --url ${origin}/eve/hub` : lane === "mcp" ? BRIDGE_ROUTES.hubMcp : "/eve/hub/v1"],
+      ];
+      actions.push(
+        <StripButton key="go" onClick={() => (copy.tab ? onConnect(copy.tab) : onFocusChat())}>
+          {copy.tab ? <SquareTerminal /> : <MessageSquare />} {copy.action}
+        </StripButton>,
+      );
+    } else if (node.kind === "hub") {
+      desc = "Coordinator agent. Takes Web, MCP and ACP ingress and fans work out to peers over A2A.";
+      eps = [
+        ["Web", "/eve/hub/v1"],
+        ["MCP", BRIDGE_ROUTES.hubMcp],
+        ["A2A", BRIDGE_ROUTES.hubA2A],
+        ["Card", "/.well-known/agent-card.json"],
+      ];
+      actions.push(
+        <StripButton key="chat" onClick={onFocusChat}>
+          <MessageSquare /> Message hub
+        </StripButton>,
+        <StripButton key="card" onClick={() => onConnect("a2a")}>
+          Show hub Agent Card
+        </StripButton>,
+      );
+    } else {
+      desc = node.external
+        ? "External A2A peer outside the trust zone. Every hop to it passes the ctx.ask gate first."
+        : "Workspace agent inside the trust zone. The hub calls it over A2A with your principal forwarded.";
+      if (node.peer?.card.description) desc = `${desc} ${node.peer.card.description}`;
+      eps = node.peer
+        ? [
+            ["A2A", node.peer.rpcUrl],
+            ["Tool", node.peer.generatedToolName],
+          ]
+        : [["A2A", `/eve/${node.id}/v1/a2a`]];
+      if (node.external) {
+        actions.push(
+          <StripButton key="appr" onClick={onReviewApproval}>
+            <ShieldAlert /> Review approval
+          </StripButton>,
+        );
+      }
+      actions.push(
+        <StripButton key="peer" onClick={() => onInspectPeer(node.id)}>
+          <Search /> {node.peer ? "Inspect Agent Card" : "Register as peer"}
+        </StripButton>,
+      );
+    }
+    body = (
+      <>
+        <div className="min-w-0 flex-[1_1_280px]">
+          <strong className="font-semibold">{node.label}</strong>{" "}
+          <span className="font-mono text-[12px] text-ink-3">{node.role}</span>
+          <p className="mt-0.5 max-w-[70ch] text-[13px] text-ink-2">{desc}</p>
+          <Endpoints items={eps} />
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {actions}
+          {clear}
+        </div>
+      </>
+    );
+  } else if (edge) {
+    const list = envelopesOnEdge(graph, edge.id, envelopes);
+    const latest = list[0];
+    const from = graph.byId.get(edge.from)?.label ?? edge.from;
+    const to = graph.byId.get(edge.to)?.label ?? edge.to;
+    body = (
+      <>
+        <div className="min-w-0 flex-[1_1_280px]">
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <strong className="font-semibold">
+              {from} to {to}
+            </strong>
+            <ProtocolBadge protocol={edge.protocol} />
+          </span>
+          <p className="mt-0.5 max-w-[70ch] text-[13px] text-ink-2">
+            {list.length} {list.length === 1 ? "envelope" : "envelopes"} on this trace.
+            {edge.gate ? ` Hops leave the trust zone through the ${gateState === "held" ? "held " : ""}ctx.ask gate.` : ""}
+          </p>
+          <Endpoints items={[["Pinout", edge.pin.text]]} />
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {latest ? (
+            <StripButton onClick={() => onInspectEnvelope(latest.envelopeId)}>
+              <Search /> Inspect {shortEnvelopeId(latest.envelopeId)}
+            </StripButton>
+          ) : null}
+          <StripButton onClick={() => onReplayEdge(edge.id)}>
+            <Play /> Replay hop
+          </StripButton>
+          {clear}
+        </div>
+      </>
+    );
+  } else {
+    body = (
+      <p className="text-[13px] text-ink-2">Select a node or trace in the schematic to see its endpoints and actions.</p>
+    );
+  }
+
+  return (
+    <div className="flex flex-wrap items-start gap-x-3.5 gap-y-2 px-3 py-2.5" aria-live="polite">
+      {body}
+    </div>
   );
 }

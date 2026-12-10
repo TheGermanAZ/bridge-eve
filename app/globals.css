@@ -6,39 +6,187 @@
 @source "../node_modules/@streamdown/code/dist/*.js";
 @source "../node_modules/@streamdown/mermaid/dist/*.js";
 @source "../node_modules/@json-render/shadcn/dist";
+@custom-variant dark (&:where(.dark, .dark *));
 
 /*
- * Protocol Mesh Studio — dark, Geist-forward palette.
- * One accent per protocol so badges, graph edges and hop pulses read as one system.
+ * Protocol Mesh Studio: two finishes on one token set.
+ *
+ * Blueprint (default) lives on `:root, .dark`; Warm Zurich Daylight overrides the same variables on
+ * `:root[data-finish="daylight"]`. Every Tailwind color below is declared in `@theme inline` as a
+ * `var(...)` reference, never a literal, so utilities, shadcn, Streamdown and @json-render/shadcn all
+ * re-resolve when `data-finish` flips. A static hex inside `@theme` would be baked into each utility.
  */
+:root,
+.dark {
+  color-scheme: dark;
+
+  /* Blueprint surfaces */
+  --stage: #091322;
+  --panel: #101c30;
+  --deck: #06101e;
+  --raise: #16253d;
+  --ink: #ebf2fc;
+  --ink-2: #b9c8de;
+  --ink-3: #93a8c6;
+  --line: rgba(235, 242, 252, 0.13);
+  --line-2: rgba(235, 242, 252, 0.28);
+  --grid: rgba(235, 242, 252, 0.035);
+  --grid-2: rgba(235, 242, 252, 0.07);
+
+  /* One accent per lane, each with its own dash pattern in the schematic */
+  --a2a: #6cb2ff;
+  --mcp: #d3b0ff;
+  --acp: #f5ce5a;
+  --remote: #6fe3b4;
+  --web: #c9d6e8;
+
+  --ok: #6fe3b4;
+  --warn: #ffb86b;
+  --deny: #ff9f9f;
+  --on-ok: #06101e;
+  --on-ink: #091322;
+  --shadow: 0 1px 0 rgba(0, 0, 0, 0.25), 0 12px 28px -18px rgba(0, 0, 0, 0.7);
+
+  /* shadcn */
+  --radius: 0.5rem;
+  --background: var(--stage);
+  --foreground: var(--ink);
+  --card: var(--panel);
+  --card-foreground: var(--ink);
+  --popover: var(--raise);
+  --popover-foreground: var(--ink);
+  --primary: var(--ink);
+  --primary-foreground: var(--on-ink);
+  --secondary: var(--raise);
+  --secondary-foreground: var(--ink);
+  --muted: var(--raise);
+  --muted-foreground: var(--ink-3);
+  --accent: var(--raise);
+  --accent-foreground: var(--ink);
+  --destructive: var(--deny);
+  --destructive-foreground: var(--on-ink);
+  --border: var(--line-2);
+  --input: var(--line-2);
+  --ring: var(--a2a);
+}
+
+:root[data-finish="daylight"] {
+  color-scheme: light;
+
+  /* Warm Zurich Daylight */
+  --stage: #f4f2ec;
+  --panel: #ffffff;
+  --deck: #f7f5f0;
+  --raise: #efece4;
+  --ink: #16181c;
+  --ink-2: #43474f;
+  --ink-3: #585e68;
+  --line: rgba(22, 24, 28, 0.12);
+  --line-2: rgba(22, 24, 28, 0.26);
+  --grid: rgba(22, 24, 28, 0.03);
+  --grid-2: rgba(22, 24, 28, 0.06);
+
+  --a2a: #1d5fd1;
+  --mcp: #7a2bc2;
+  --acp: #8a5300;
+  --remote: #11663f;
+  --web: #43474f;
+
+  --ok: #11663f;
+  --warn: #8f4a00;
+  --deny: #b3261e;
+  --on-ok: #ffffff;
+  --on-ink: #ffffff;
+  --shadow: 0 1px 2px rgba(22, 24, 28, 0.06), 0 12px 28px -18px rgba(22, 24, 28, 0.3);
+
+  --background: #f4f2ec;
+  --foreground: #16181c;
+  --card: #ffffff;
+  --card-foreground: #16181c;
+  --popover: #ffffff;
+  --popover-foreground: #16181c;
+  --primary: #16181c;
+  --primary-foreground: #ffffff;
+  --secondary: #efece4;
+  --secondary-foreground: #16181c;
+  --muted: #efece4;
+  --muted-foreground: #585e68;
+  --accent: #efece4;
+  --accent-foreground: #16181c;
+  --destructive: #b3261e;
+  --destructive-foreground: #ffffff;
+  --border: rgba(22, 24, 28, 0.26);
+  --input: rgba(22, 24, 28, 0.26);
+  --ring: #1d5fd1;
+}
+
+@theme inline {
+  --font-sans: var(--font-instrument-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-ibm-plex-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  /* Studio surfaces. The older names (canvas, surface, raised, line-strong, faint) stay as aliases
+     because AI Elements and the shadcn primitives in components/ use them. */
+  --color-stage: var(--stage);
+  --color-panel: var(--panel);
+  --color-deck: var(--deck);
+  --color-raise: var(--raise);
+  --color-canvas: var(--deck);
+  --color-surface: var(--panel);
+  --color-raised: var(--raise);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-2);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-ink-muted: var(--ink-2);
+  --color-faint: var(--ink-3);
+
+  --color-p-web: var(--web);
+  --color-p-a2a: var(--a2a);
+  --color-p-mcp: var(--mcp);
+  --color-p-acp: var(--acp);
+  --color-p-remote: var(--remote);
+
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-bad: var(--deny);
+  --color-on-ok: var(--on-ok);
+  --color-on-ink: var(--on-ink);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --shadow-panel: var(--shadow);
+}
+
 @theme {
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
-
-  --color-canvas: #050506;
-  --color-surface: #0b0b0d;
-  --color-raised: #111114;
-  --color-line: #1f1f24;
-  --color-line-strong: #2c2c33;
-  --color-ink: #ededef;
-  /* Secondary text. Kept as its own token so `--color-muted` can be shadcn's dark surface. */
-  --color-ink-muted: #8f8f99;
-  --color-faint: #5c5c66;
-
-  --color-p-web: #e5e7eb;
-  --color-p-a2a: #52a8ff;
-  --color-p-mcp: #bf7af0;
-  --color-p-acp: #f5a524;
-  --color-p-remote: #3ecf8e;
-
-  --color-ok: #3ecf8e;
-  --color-warn: #f5a524;
-  --color-bad: #ff6166;
-
+  --ease-studio: cubic-bezier(0.16, 1, 0.3, 1);
   --animate-pulse-ring: pulse-ring 1.6s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
   --animate-fade-in: fade-in 220ms ease-out both;
   --animate-slide-in: slide-in 260ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
-  --animate-dash: dash-flow 1.2s linear infinite;
+  --animate-fresh: fresh 2.4s cubic-bezier(0.16, 1, 0.3, 1) both;
 
   @keyframes pulse-ring {
     0% {
@@ -70,72 +218,14 @@
       transform: none;
     }
   }
-  @keyframes dash-flow {
+  @keyframes fresh {
+    from {
+      background-color: color-mix(in srgb, var(--a2a) 22%, transparent);
+    }
     to {
-      stroke-dashoffset: -16;
+      background-color: transparent;
     }
   }
-}
-
-:root {
-  color-scheme: dark;
-}
-
-/*
- * shadcn variables, pinned to the bridge-eve dark palette. The app is dark-only,
- * so :root and .dark carry the same values.
- * `bg-muted` is a dark surface (shadcn + @json-render/shadcn expect that); secondary text is
- * `text-muted-foreground` (or `text-ink-muted`), both #8f8f99.
- */
-:root,
-.dark {
-  --radius: 0.5rem;
-  --background: #050506; /* canvas */
-  --foreground: #ededef; /* ink */
-  --card: #0b0b0d; /* surface */
-  --card-foreground: #ededef;
-  --popover: #111114; /* raised */
-  --popover-foreground: #ededef;
-  --primary: #ededef;
-  --primary-foreground: #050506;
-  --secondary: #111114;
-  --secondary-foreground: #ededef;
-  --muted: #111114;
-  --muted-foreground: #8f8f99; /* muted */
-  --accent: #1f1f24;
-  --accent-foreground: #ededef;
-  --destructive: #ff6166; /* bad */
-  --destructive-foreground: #050506;
-  --border: #1f1f24; /* line */
-  --input: #2c2c33; /* line-strong */
-  --ring: #52a8ff; /* p-a2a */
-}
-
-@theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
 }
 
 /* shadcn base: Tailwind v4's bare `border` is currentColor; shadcn (and @json-render/shadcn) expect the theme border. */
@@ -146,43 +236,255 @@
   ::backdrop {
     border-color: var(--color-border);
   }
+
+  html,
+  body {
+    background-color: var(--stage);
+    color: var(--ink);
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    transition:
+      background-color 0.3s var(--ease-studio),
+      color 0.3s var(--ease-studio);
+  }
+
+  ::selection {
+    background: var(--a2a);
+    color: var(--on-ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--a2a);
+    outline-offset: 2px;
+  }
 }
 
-html,
-body {
-  background: var(--color-canvas);
-  color: var(--color-ink);
+/* Drafting-table grid behind the whole studio. */
+.studio-stage {
+  background-color: var(--stage);
+  background-image:
+    linear-gradient(var(--grid-2) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-2) 1px, transparent 1px),
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size:
+    96px 96px,
+    96px 96px,
+    16px 16px,
+    16px 16px;
 }
 
-body {
-  font-family: var(--font-sans);
-  font-feature-settings: "ss01", "cv11";
-  -webkit-font-smoothing: antialiased;
-}
-
-::selection {
-  background: color-mix(in oklab, var(--color-p-a2a) 35%, transparent);
-}
-
-/* Quiet scrollbars inside panels. */
 .scroll-quiet {
   scrollbar-width: thin;
-  scrollbar-color: var(--color-line-strong) transparent;
+  scrollbar-color: var(--ink-3) var(--deck);
 }
 
-/* Faint dot grid behind the topology canvas. */
-.mesh-grid {
-  background-image: radial-gradient(
-    circle at 1px 1px,
-    color-mix(in oklab, var(--color-ink) 9%, transparent) 1px,
-    transparent 0
-  );
-  background-size: 22px 22px;
+/*
+ * Schematic. Low-specificity element classes only; nothing here reaches into <button>, so shadcn
+ * Buttons keep their own foreground colors in both finishes.
+ */
+.schem text {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  fill: var(--ink-3);
 }
-
-.svg-node {
+.schem .encl {
+  fill: none;
+  stroke: var(--line-2);
+  stroke-width: 1.2;
+  stroke-dasharray: 6 4;
+}
+.schem .zone {
+  font-size: 12.5px;
+  font-weight: 600;
+  fill: var(--ink-2);
+}
+.schem .pin {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  fill: var(--ink-2);
+  paint-order: stroke;
+  stroke: var(--deck);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.trace {
+  fill: none;
+  stroke-width: 2;
+  transition:
+    opacity 0.25s,
+    stroke-width 0.2s;
+}
+.l-a2a {
+  stroke: var(--a2a);
+}
+.l-mcp {
+  stroke: var(--mcp);
+  stroke-dasharray: 7 4;
+}
+.l-acp {
+  stroke: var(--acp);
+  stroke-dasharray: 0.5 5;
+  stroke-linecap: round;
+  stroke-width: 2.6;
+}
+.l-remote-eve {
+  stroke: var(--remote);
+  stroke-dasharray: 9 3 2 3;
+}
+.l-web {
+  stroke: var(--web);
+  stroke-dasharray: 14 4;
+  stroke-width: 1.5;
+}
+.edge {
+  cursor: pointer;
+  outline: none;
+}
+.edge .hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+}
+.edge:hover .trace,
+.edge.sel .trace,
+.edge:focus-visible .trace,
+.edge.hot .trace {
+  stroke-width: 3.4;
+}
+.edge:focus-visible .hit {
+  stroke: var(--line-2);
+}
+.node {
+  cursor: pointer;
+  outline: none;
+}
+.node .frame {
+  fill: var(--panel);
+  stroke: var(--line-2);
+  stroke-width: 1.2;
+  transition: stroke 0.2s;
+}
+.node:hover .frame {
+  stroke: var(--ink-3);
+}
+.node.sel .frame,
+.node:focus-visible .frame {
+  stroke: var(--a2a);
+  stroke-width: 2;
+}
+.node.hot .frame {
+  stroke: var(--ink-2);
+}
+.node.ext .frame {
+  stroke-dasharray: 4 3;
+}
+.schem .node .nm {
+  font-size: 13.5px;
+  font-weight: 650;
+  fill: var(--ink);
+}
+.schem .node .rl {
+  font-size: 12px;
+  fill: var(--ink-3);
+}
+.schem .node .port {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  fill: var(--ink-2);
+}
+.node .tick {
+  stroke: var(--ink-2);
+  stroke-width: 1.3;
+}
+.node .st {
+  stroke: var(--panel);
+  stroke-width: 2;
+}
+.schem .dim {
+  opacity: 0.18;
+}
+.schem .legend text {
+  font-size: 12px;
+  fill: var(--ink-2);
+}
+.gate {
+  cursor: pointer;
+  outline: none;
+}
+.gate .d {
+  fill: var(--deck);
+  stroke-width: 1.8;
+  stroke: var(--ink-3);
+}
+.gate[data-state="held"] .d {
+  stroke: var(--warn);
+}
+.gate[data-state="fwd"] .d {
+  stroke: var(--ok);
+}
+.gate[data-state="denied"] .d {
+  stroke: var(--deny);
+}
+.gate:focus-visible .d {
+  stroke-width: 3;
+}
+.gate .ring {
+  fill: none;
+  stroke: var(--warn);
+  stroke-width: 1.4;
+  opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
+}
+.gate[data-state="held"] .ring {
+  animation: gate-ring 2.2s var(--ease-studio) infinite;
+}
+.schem .gate .glbl {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--ink-2);
+  paint-order: stroke;
+  stroke: var(--deck);
+  stroke-width: 4px;
+}
+.schem .gate[data-state="held"] .glbl {
+  fill: var(--warn);
+}
+.schem .gate[data-state="fwd"] .glbl {
+  fill: var(--ok);
+}
+.schem .gate[data-state="denied"] .glbl {
+  fill: var(--deny);
+}
+@keyframes gate-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+
+/* Lane swatches: the same dash patterns as the traces, at legend size. */
+.sw {
+  width: 22px;
+  height: 8px;
+  flex: none;
+  display: inline-block;
+}
+
+.gen-ui :where([data-slot="card"], [data-slot="card-content"], .flex-col > *, .grid > *) {
+  min-width: 0;
+  max-width: 100%;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -192,5 +494,6 @@ body {
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
   }
 }

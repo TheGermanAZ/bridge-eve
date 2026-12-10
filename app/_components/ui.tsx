@@ -3,23 +3,56 @@
 import { Check, Copy } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { cn } from "@/lib/utils";
+
 import { protocolMeta } from "./protocol-meta";
 
-export function ProtocolBadge({ protocol, size = "sm" }: { readonly protocol: string; readonly size?: "sm" | "xs" }) {
+/**
+ * The lane's dash pattern at legend size. Matches the schematic trace classes in globals.css, so a
+ * lane reads the same in the filter bar, the envelope table and on the wire.
+ */
+const SWATCH: Record<string, { dash?: string; width: number; cap?: "round" }> = {
+  a2a: { width: 2.2, cap: "round" },
+  mcp: { dash: "5 3", width: 2.2 },
+  acp: { dash: "0.5 4", width: 2.6, cap: "round" },
+  "remote-eve": { dash: "7 2.5 1.5 2.5", width: 2.2 },
+  web: { dash: "10 3", width: 1.6 },
+};
+
+export function LaneSwatch({ protocol, className }: { readonly protocol: string | "all"; readonly className?: string }) {
+  if (protocol === "all") {
+    return (
+      <svg viewBox="0 0 22 8" className={cn("sw", className)} aria-hidden>
+        <path d="M1 2h20" stroke="var(--color-p-a2a)" strokeWidth={1.4} />
+        <path d="M1 4h20" stroke="var(--color-p-mcp)" strokeWidth={1.4} strokeDasharray="4 2" />
+        <path d="M1 6h20" stroke="var(--color-p-remote)" strokeWidth={1.4} />
+      </svg>
+    );
+  }
+  const s = SWATCH[protocol] ?? { width: 2 };
+  return (
+    <svg viewBox="0 0 22 8" className={cn("sw", className)} aria-hidden>
+      <path
+        d="M2 4h18"
+        stroke={protocolMeta(protocol).color}
+        strokeWidth={s.width}
+        strokeDasharray={s.dash}
+        strokeLinecap={s.cap}
+      />
+    </svg>
+  );
+}
+
+/** Lane badge: swatch plus the protocol name, colored by lane. */
+export function ProtocolBadge({ protocol, className }: { readonly protocol: string; readonly className?: string }) {
   const meta = protocolMeta(protocol);
   return (
     <span
       title={meta.description}
-      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border font-mono uppercase tracking-wide ${
-        size === "xs" ? "px-1.5 py-px text-[9.5px]" : "px-2 py-0.5 text-[10.5px]"
-      }`}
-      style={{
-        color: meta.color,
-        borderColor: `color-mix(in oklab, ${meta.color} 32%, transparent)`,
-        background: `color-mix(in oklab, ${meta.color} 9%, transparent)`,
-      }}
+      className={cn("inline-flex shrink-0 items-center gap-1.5 font-mono text-[11.5px] font-semibold whitespace-nowrap", className)}
+      style={{ color: meta.color }}
     >
-      <span className="size-1.5 rounded-full" style={{ background: meta.color }} />
+      <LaneSwatch protocol={protocol} className="w-[18px]" />
       {meta.label}
     </span>
   );
@@ -30,27 +63,50 @@ const STATUS_TONE: Record<string, { color: string; label: string }> = {
   "local-built-in": { color: "var(--color-p-a2a)", label: "built-in" },
   unreachable: { color: "var(--color-bad)", label: "unreachable" },
   ok: { color: "var(--color-ok)", label: "ok" },
-  awaiting_approval: { color: "var(--color-warn)", label: "awaiting approval" },
+  awaiting_approval: { color: "var(--color-warn)", label: "held at ctx.ask" },
   error: { color: "var(--color-bad)", label: "error" },
 };
 
 export function StatusBadge({ status }: { readonly status: string }) {
   const tone = STATUS_TONE[status] ?? { color: "var(--color-muted-foreground)", label: status };
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-raised px-1.5 py-0.5 text-[11px] text-muted-foreground">
-      <span className="relative flex size-1.5">
-        {status === "online" || status === "awaiting_approval" ? (
-          <span
-            className="absolute inset-0 animate-pulse-ring rounded-full"
-            style={{ background: tone.color }}
-          />
-        ) : null}
-        <span className="relative size-1.5 rounded-full" style={{ background: tone.color }} />
-      </span>
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] text-ink-2">
+      <span className="size-[7px] rounded-full" style={{ background: tone.color }} />
       {tone.label}
     </span>
   );
 }
+
+/** Copies through the Clipboard API, falling back to a hidden textarea where it is blocked. */
+export async function copyText(value: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // fall through
+    }
+  }
+  const area = document.createElement("textarea");
+  area.value = value;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  area.remove();
+  return ok;
+}
+
+export const studioButton =
+  "inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[7px] border border-line-strong bg-panel px-3 py-1 text-[13px] font-medium whitespace-nowrap text-ink transition-colors hover:border-ink-3 disabled:cursor-not-allowed disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0";
+export const studioButtonSm = "min-h-7 px-2.5 py-0.5 text-[12.5px]";
 
 export function CopyButton({
   value,
@@ -64,56 +120,47 @@ export function CopyButton({
   /** Runs after a successful copy, e.g. to record an analytics event. */
   readonly onCopied?: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const copy = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-    } catch {
-      // Clipboard API can be blocked (insecure origin, iframe); fall back to a hidden textarea.
-      const area = document.createElement("textarea");
-      area.value = value;
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.append(area);
-      area.select();
-      document.execCommand("copy");
-      area.remove();
-    }
-    setCopied(true);
-    onCopied?.();
+    const ok = await copyText(value);
+    setState(ok ? "copied" : "failed");
+    if (ok) onCopied?.();
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), 1400);
+    timer.current = setTimeout(() => setState("idle"), 1600);
   }, [value, onCopied]);
 
+  const text = state === "copied" ? "Copied" : state === "failed" ? "Press Ctrl+C to copy" : label;
   return (
     <button
       type="button"
       onClick={() => void copy()}
-      aria-label={copied ? "Copied" : label || "Copy"}
-      title={label || "Copy"}
-      className={`inline-flex items-center gap-1.5 rounded-md border border-line bg-raised px-2 py-1 text-[11px] text-muted-foreground transition hover:border-line-strong hover:text-ink focus-visible:ring-2 focus-visible:ring-p-a2a/50 focus-visible:outline-none ${className}`}
+      aria-label={label ? undefined : state === "copied" ? "Copied" : "Copy"}
+      title={value}
+      className={cn(studioButton, studioButtonSm, state === "copied" && "text-ok", className)}
     >
-      {copied ? <Check className="size-3 text-ok" /> : <Copy className="size-3" />}
-      {label ? (copied ? "Copied" : label) : null}
+      {state === "copied" ? <Check /> : <Copy />}
+      {label ? <span aria-live="polite">{text}</span> : null}
     </button>
   );
 }
 
-export function JsonView({ value, maxHeight = "18rem" }: { readonly value: unknown; readonly maxHeight?: string }) {
-  const text = safeStringify(value);
+export function JsonView({ value, maxHeight = "8.5rem", label }: { readonly value: unknown; readonly maxHeight?: string; readonly label?: string }) {
+  return <CodeView code={safeStringify(value)} maxHeight={maxHeight} label={label ?? "Payload preview"} />;
+}
+
+export function CodeView({ code, maxHeight = "8.5rem", label }: { readonly code: string; readonly maxHeight?: string; readonly label: string }) {
   return (
-    <div className="relative">
-      <pre
-        className="scroll-quiet overflow-auto rounded-lg border border-line bg-canvas p-3 font-mono text-[11.5px] leading-relaxed text-muted-foreground"
-        style={{ maxHeight }}
-      >
-        <code>{text}</code>
-      </pre>
-      <CopyButton value={text} label="Copy JSON" className="absolute top-2 right-2" />
-    </div>
+    <pre
+      tabIndex={0}
+      aria-label={label}
+      className="scroll-quiet overflow-auto rounded-md border border-line bg-deck px-2.5 py-2 font-mono text-[12px] leading-normal whitespace-pre text-ink-2"
+      style={{ maxHeight }}
+    >
+      {code}
+    </pre>
   );
 }
 
@@ -127,29 +174,37 @@ export function safeStringify(value: unknown): string {
 
 export function Panel({
   title,
-  icon,
+  titleId,
+  aside,
   actions,
   children,
   className = "",
   bodyClassName = "",
+  id,
 }: {
   readonly title: ReactNode;
-  readonly icon?: ReactNode;
+  readonly titleId?: string;
+  readonly aside?: ReactNode;
   readonly actions?: ReactNode;
   readonly children: ReactNode;
   readonly className?: string;
   readonly bodyClassName?: string;
+  readonly id?: string;
 }) {
   return (
     <section
-      className={`flex min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-[0_1px_0_0_rgba(255,255,255,0.03)_inset] ${className}`}
+      id={id}
+      aria-labelledby={titleId}
+      className={cn("flex min-h-0 min-w-0 flex-col rounded-lg border border-line-strong bg-panel shadow-panel", className)}
     >
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-4">
-        {icon ? <span className="text-muted-foreground">{icon}</span> : null}
-        <h2 className="text-[13px] font-medium tracking-tight text-ink">{title}</h2>
-        <div className="ml-auto flex items-center gap-1.5">{actions}</div>
+      <header className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-3 py-2">
+        <h2 id={titleId} className="text-[14px] font-semibold text-ink">
+          {title}
+        </h2>
+        {aside ? <span className="ml-auto truncate font-mono text-[12px] text-ink-3">{aside}</span> : null}
+        {actions ? <div className={cn("flex items-center gap-1.5", !aside && "ml-auto")}>{actions}</div> : null}
       </header>
-      <div className={`relative min-h-0 flex-1 ${bodyClassName}`}>{children}</div>
+      <div className={cn("relative min-h-0 min-w-0 flex-1", bodyClassName)}>{children}</div>
     </section>
   );
 }
@@ -159,20 +214,12 @@ export function IconButton({
   onClick,
   children,
   disabled,
-  tone = "default",
 }: {
   readonly label: string;
   readonly onClick: () => void;
   readonly children: ReactNode;
   readonly disabled?: boolean;
-  readonly tone?: "default" | "danger" | "active";
 }) {
-  const toneClass =
-    tone === "danger"
-      ? "hover:border-bad/40 hover:text-bad"
-      : tone === "active"
-        ? "border-line-strong text-ink"
-        : "hover:border-line-strong hover:text-ink";
   return (
     <button
       type="button"
@@ -180,7 +227,7 @@ export function IconButton({
       aria-label={label}
       onClick={onClick}
       disabled={disabled}
-      className={`inline-flex size-7 items-center justify-center rounded-md border border-line bg-raised text-muted-foreground transition focus-visible:ring-2 focus-visible:ring-p-a2a/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${toneClass}`}
+      className="inline-flex size-8 cursor-pointer items-center justify-center rounded-[7px] border border-line-strong bg-panel text-ink-2 transition-colors hover:border-ink-3 hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
     >
       {children}
     </button>

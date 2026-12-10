@@ -39,7 +39,7 @@ export function GenUiRenderer({
   readonly className?: string;
 }) {
   return (
-    <div className={cn("gen-ui text-[12.5px] text-foreground", className)} data-gen-ui="">
+    <div className={cn("gen-ui min-w-0 max-w-full text-[12.5px] text-foreground [&_[data-slot=card]]:min-w-0 [&_[data-slot=card-content]]:min-w-0", className)} data-gen-ui="">
       <JSONUIProvider registry={registry} initialState={spec.state ?? {}}>
         <Renderer spec={spec} registry={registry} loading={loading} />
       </JSONUIProvider>

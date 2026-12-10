@@ -7,77 +7,177 @@ import type {
   TopologyNode,
 } from "@/lib/contracts";
 
-export const GRAPH_WIDTH = 1000;
-export const GRAPH_HEIGHT = 440;
-export const NODE_W = 168;
-export const NODE_H = 52;
-const HUB_W = 188;
-const HUB_H = 72;
+/**
+ * Telecom-schematic layout for the mesh: clients on the left, the hub and workspace agents inside a
+ * dashed workspace trust zone, external peers outside it. Every trace is orthogonal (H/V segments
+ * only) and every bent trace gets its own vertical lane, so traces never run on top of each other.
+ * Coordinates are SVG user units in a fixed-width viewBox; the height grows with the peer count.
+ */
+export const GRAPH_WIDTH = 800;
+const MIN_HEIGHT = 296;
 
-const COLUMN_X = { client: 118, hub: 500, right: 868 } as const;
+const CLIENT = { x: 16, w: 136, h: 42, pitch: 95 } as const;
+const HUB = { x: 250, y: 70, w: 118, minH: 150, portInset: 30 } as const;
+const WORKSPACE = { x: 458, w: 134, h: 52 } as const;
+const EXTERNAL = { x: 640, w: 146, h: 52 } as const;
+const ROW = { top: 30, pitch: 94 } as const;
+/** Rows above this are reserved for the legend in the right-hand gutter. */
+const FIRST_EXTERNAL_ROW = 2;
+
+export const TRUST_ZONE = { x: 194, y: 8, right: 616 } as const;
+export const LEGEND_ORIGIN = { x: 644, y: 20 } as const;
+const CLIENT_LANES = { min: 162, max: 236 } as const;
+const PEER_LANES = { min: 378, max: 446 } as const;
+/** Monospace pin labels at 11.5px advance roughly 6.9 units per character. */
+export const PIN_CHAR_W = 6.9;
+const PIN_MAX_CHARS = 28;
+
+export type GraphNodeRole = "client" | "hub" | "workspace-agent" | "external-a2a";
+
+export interface HubPort {
+  readonly side: "left" | "right";
+  readonly y: number;
+  readonly label: string;
+}
 
 export interface GraphNode extends TopologyNode {
+  /** Top-left corner. */
   readonly x: number;
   readonly y: number;
   readonly w: number;
   readonly h: number;
+  readonly cx: number;
+  readonly cy: number;
   readonly peer?: RegisteredPeer;
-  readonly subtitle: string;
+  readonly name: string;
+  readonly role: string;
+  /** For external peers, the host the trust-zone hop goes to. */
+  readonly host?: string;
+  readonly external: boolean;
+  readonly ports: readonly HubPort[];
+}
+
+export interface PinLabel {
+  readonly text: string;
+  readonly x: number;
+  readonly y: number;
 }
 
 export interface GraphEdge extends TopologyEdge {
   readonly id: string;
   readonly d: string;
+  readonly pin: PinLabel;
+  /** Set when the trace crosses the trust-zone boundary: where the ctx.ask gate sits. */
+  readonly gate?: { readonly x: number; readonly y: number };
 }
 
 export interface MeshGraph {
   readonly nodes: readonly GraphNode[];
   readonly edges: readonly GraphEdge[];
   readonly byId: ReadonlyMap<string, GraphNode>;
+  readonly width: number;
+  readonly height: number;
 }
 
 const DEFAULT_NODES: readonly TopologyNode[] = [
-  { id: "web-client", label: "Web dashboard", kind: "client", protocols: ["web"], status: "online" },
   { id: "acp-client", label: "Zed · ACP", kind: "client", protocols: ["acp"], status: "online" },
-  { id: "mcp-client", label: "Claude Code · MCP", kind: "client", protocols: ["mcp"], status: "online" },
-  { id: "hub", label: "Federation hub", kind: "hub", protocols: ["web", "acp", "mcp", "a2a", "remote-eve"], status: "online" },
+  { id: "mcp-client", label: "IDE · MCP", kind: "client", protocols: ["mcp"], status: "online" },
+  { id: "web-client", label: "Browser", kind: "client", protocols: ["web"], status: "online" },
+  { id: "hub", label: "hub", kind: "hub", protocols: ["web", "acp", "mcp", "a2a", "remote-eve"], status: "online" },
   { id: "analyst", label: "analyst", kind: "workspace-agent", protocols: ["remote-eve", "a2a"], status: "local-built-in" },
   { id: "verifier", label: "verifier", kind: "workspace-agent", protocols: ["remote-eve", "a2a"], status: "local-built-in" },
 ];
 
-function subtitleFor(node: TopologyNode, peer: RegisteredPeer | undefined): string {
-  if (peer) return peer.generatedToolName;
-  switch (node.kind) {
-    case "client":
-      return node.protocols.join(" · ");
-    case "hub":
-      return "coordinator · /eve/hub";
-    case "workspace-agent":
-      return "A2A + OIDC";
-    case "external-a2a":
-      return "external A2A";
+const CLIENT_ORDER: readonly ProtocolKind[] = ["acp", "mcp", "web", "a2a", "remote-eve"];
+
+const CLIENT_ROLE: Record<ProtocolKind, string> = {
+  acp: "ACP client",
+  mcp: "MCP client",
+  web: "Web chat",
+  a2a: "A2A client",
+  "remote-eve": "Remote-Eve client",
+};
+
+/** The front door each client lane knocks on, as printed on the schematic. */
+export const CLIENT_PIN: Record<ProtocolKind, string> = {
+  acp: "eve acp --url",
+  mcp: "/eve/hub/mcp",
+  web: "/eve/hub/v1",
+  a2a: "/eve/hub/v1/a2a",
+  "remote-eve": "/eve/hub/v1",
+};
+
+export const AGENT_CARD_PIN = "/.well-known/agent-card.json";
+
+const PORT_LABEL: Record<ProtocolKind, string> = {
+  acp: "ACP",
+  mcp: "MCP",
+  web: "Web",
+  a2a: "A2A",
+  "remote-eve": "Remote",
+};
+
+function displayName(node: TopologyNode): string {
+  return node.kind === "client" ? (node.label.split(" · ")[0] ?? node.label) : node.label;
+}
+
+function truncate(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function hostOf(raw: string): string {
+  try {
+    const url = new URL(raw, "http://placeholder.local");
+    return url.hostname === "placeholder.local" ? url.pathname : url.hostname;
+  } catch {
+    return raw;
   }
 }
 
-function spread(count: number, top = 64, bottom = GRAPH_HEIGHT - 64): number[] {
+function portYs(count: number, top: number, height: number): number[] {
   if (count <= 0) return [];
-  if (count === 1) return [(top + bottom) / 2];
-  const gap = (bottom - top) / (count - 1);
-  return Array.from({ length: count }, (_, i) => top + gap * i);
+  if (count === 1) return [top + height / 2];
+  const step = (height - 2 * HUB.portInset) / (count - 1);
+  return Array.from({ length: count }, (_, i) => top + HUB.portInset + step * i);
 }
 
-function curve(from: GraphNode, to: GraphNode): string {
-  const leftToRight = from.x <= to.x;
-  const x1 = from.x + (leftToRight ? from.w / 2 : -from.w / 2);
-  const x2 = to.x + (leftToRight ? -to.w / 2 : to.w / 2);
-  const mid = (x1 + x2) / 2;
-  return `M ${x1} ${from.y} C ${mid} ${from.y}, ${mid} ${to.y}, ${x2} ${to.y}`;
+interface Bend {
+  readonly y0: number;
+  readonly y1: number;
 }
 
 /**
- * Merges the hub's reported topology with the live peer registry and lays it out in three
- * columns: clients → hub → agents/peers. Without a topology response the graph falls back to the
- * known workspace shape, so the canvas never renders empty while the hub is starting.
+ * Picks a vertical lane per left-to-right trace so traces nest instead of crossing. Traces that
+ * climb take lanes further right the lower they start; traces that descend take lanes further right
+ * the higher they start. Straight traces need no lane.
+ */
+export function assignLanes(bends: readonly Bend[], min: number, max: number): (number | null)[] {
+  const up = bends.map((b, i) => ({ b, i })).filter(({ b }) => b.y1 < b.y0);
+  const down = bends
+    .map((b, i) => ({ b, i }))
+    .filter(({ b }) => b.y1 > b.y0)
+    .reverse();
+  const order = [...up, ...down];
+  const lanes: (number | null)[] = bends.map(() => null);
+  order.forEach(({ i }, rank) => {
+    lanes[i] = Math.round(min + ((max - min) * (rank + 1)) / (order.length + 1));
+  });
+  return lanes;
+}
+
+function orthogonal(x0: number, y0: number, lane: number | null, y1: number, x1: number): string {
+  if (lane === null || y0 === y1) return `M${x0} ${y0} H${x1}`;
+  return `M${x0} ${y0} H${lane} V${y1} H${x1}`;
+}
+
+function clientLane(node: TopologyNode): ProtocolKind {
+  return node.protocols[0] ?? "web";
+}
+
+/**
+ * Merges the hub's reported topology with the live peer registry and lays it out as a schematic.
+ * Without a topology response the graph falls back to the known workspace shape, so the canvas
+ * never renders empty while the hub is starting.
  */
 export function buildGraph(topology: MeshTopology | null, peers: readonly RegisteredPeer[]): MeshGraph {
   const reported = topology?.nodes ?? [];
@@ -96,70 +196,167 @@ export function buildGraph(topology: MeshTopology | null, peers: readonly Regist
     });
   }
 
-  const clients = base.filter((n) => n.kind === "client");
-  const hub = base.find((n) => n.kind === "hub")!;
+  const clients = base
+    .filter((n) => n.kind === "client")
+    .sort((a, b) => CLIENT_ORDER.indexOf(clientLane(a)) - CLIENT_ORDER.indexOf(clientLane(b)));
+  const hubNode = base.find((n) => n.kind === "hub")!;
   const right = [
     ...base.filter((n) => n.kind === "workspace-agent"),
     ...base.filter((n) => n.kind === "external-a2a"),
   ];
 
-  const nodes: GraphNode[] = [];
-  const clientYs = spread(clients.length, 92, GRAPH_HEIGHT - 92);
-  clients.forEach((n, i) =>
-    nodes.push({ ...n, x: COLUMN_X.client, y: clientYs[i]!, w: NODE_W, h: NODE_H, subtitle: subtitleFor(n, undefined) }),
-  );
-  nodes.push({
-    ...hub,
-    x: COLUMN_X.hub,
-    y: GRAPH_HEIGHT / 2,
-    w: HUB_W,
-    h: HUB_H,
-    subtitle: subtitleFor(hub, undefined),
+  // Rows on the right; external peers skip the legend rows.
+  let row = 0;
+  const rightRows = right.map((n) => {
+    if (n.kind === "external-a2a") row = Math.max(row, FIRST_EXTERNAL_ROW);
+    return row++;
   });
-  const rightYs = spread(right.length, right.length > 5 ? 40 : 64, GRAPH_HEIGHT - (right.length > 5 ? 40 : 64));
-  const compact = right.length > 6;
-  right.forEach((n, i) => {
-    const peer = peerBySlug.get(n.id);
-    nodes.push({
+
+  const portCount = Math.max(clients.length, right.length, 1);
+  const hubH = Math.max(HUB.minH, 2 * HUB.portInset + (portCount - 1) * 45);
+
+  const clientNodes: GraphNode[] = clients.map((n, i) => {
+    const y = ROW.top + i * CLIENT.pitch;
+    return {
       ...n,
-      x: COLUMN_X.right,
-      y: rightYs[i]!,
-      w: NODE_W,
-      h: compact ? 40 : NODE_H,
+      x: CLIENT.x,
+      y,
+      w: CLIENT.w,
+      h: CLIENT.h,
+      cx: CLIENT.x + CLIENT.w / 2,
+      cy: y + CLIENT.h / 2,
+      name: truncate(displayName(n), 15),
+      role: CLIENT_ROLE[clientLane(n)],
+      external: false,
+      ports: [],
+    };
+  });
+
+  const rightNodes: GraphNode[] = right.map((n, i) => {
+    const external = n.kind === "external-a2a";
+    const box = external ? EXTERNAL : WORKSPACE;
+    const y = ROW.top + rightRows[i]! * ROW.pitch;
+    const peer = peerBySlug.get(n.id);
+    return {
+      ...n,
+      x: box.x,
+      y,
+      w: box.w,
+      h: box.h,
+      cx: box.x + box.w / 2,
+      cy: y + box.h / 2,
       peer,
-      subtitle: subtitleFor(n, peer),
+      name: truncate(displayName(n), external ? 16 : 14),
+      role: external ? "partner peer" : truncate(peer?.generatedToolName ?? "workspace agent", 17),
+      host: external && peer ? truncate(hostOf(peer.rpcUrl), 18) : undefined,
+      external,
+      ports: [],
+    };
+  });
+
+  const leftPorts = portYs(clientNodes.length, HUB.y, hubH);
+  const rightPorts = portYs(rightNodes.length, HUB.y, hubH);
+  const protocolTo = (node: GraphNode): ProtocolKind =>
+    node.peer?.protocol ?? (node.external ? "a2a" : (node.protocols.includes("a2a") ? "a2a" : (node.protocols[0] ?? "a2a")));
+
+  const hub: GraphNode = {
+    ...hubNode,
+    x: HUB.x,
+    y: HUB.y,
+    w: HUB.w,
+    h: hubH,
+    cx: HUB.x + HUB.w / 2,
+    cy: HUB.y + hubH / 2,
+    name: "hub",
+    role: "coordinator",
+    external: false,
+    ports: [
+      ...clientNodes.map((c, i) => ({ side: "left" as const, y: leftPorts[i]!, label: PORT_LABEL[clientLane(c)] })),
+      ...rightNodes.map((r, i) => ({ side: "right" as const, y: rightPorts[i]!, label: PORT_LABEL[protocolTo(r)] })),
+    ],
+  };
+
+  const nodes = [...clientNodes, hub, ...rightNodes];
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+
+  // Reported edges keep their protocol and label; missing client/peer links are filled in.
+  const reportedEdges = (topology?.edges ?? []).filter((e) => byId.has(e.from) && byId.has(e.to));
+  const reportedFor = (a: string, b: string) =>
+    reportedEdges.find((e) => (e.from === a && e.to === b) || (e.from === b && e.to === a));
+
+  const clientLanes = assignLanes(
+    clientNodes.map((c, i) => ({ y0: c.cy, y1: leftPorts[i]! })),
+    CLIENT_LANES.min,
+    CLIENT_LANES.max,
+  );
+  const peerLanes = assignLanes(
+    rightNodes.map((r, i) => ({ y0: rightPorts[i]!, y1: r.cy })),
+    PEER_LANES.min,
+    PEER_LANES.max,
+  );
+
+  const edges: GraphEdge[] = [];
+  clientNodes.forEach((client, i) => {
+    const lane = clientLane(client);
+    const reportedEdge = reportedFor(client.id, hub.id);
+    const protocol = reportedEdge?.protocol ?? lane;
+    edges.push({
+      from: client.id,
+      to: hub.id,
+      protocol,
+      label: reportedEdge?.label ?? lane,
+      active: reportedEdge?.active ?? true,
+      id: `${client.id}->${hub.id}`,
+      d: orthogonal(client.x + client.w, client.cy, clientLanes[i]!, leftPorts[i]!, hub.x),
+      pin: { text: CLIENT_PIN[protocol], x: client.x + client.w + 4, y: client.cy - 8 },
+    });
+  });
+  rightNodes.forEach((node, i) => {
+    const reportedEdge = reportedFor(hub.id, node.id);
+    const protocol = reportedEdge?.protocol ?? protocolTo(node);
+    const lane = peerLanes[i] ?? null;
+    const portY = rightPorts[i]!;
+    const d = orthogonal(hub.x + hub.w, portY, lane, node.cy, node.x);
+    const pin: PinLabel = node.external
+      ? {
+          text: AGENT_CARD_PIN,
+          // Below the trace, clear of the lane and of the gate diamond at the zone boundary.
+          x: Math.min((lane ?? hub.x + hub.w) + 6, TRUST_ZONE.right - 18 - AGENT_CARD_PIN.length * PIN_CHAR_W),
+          y: node.cy + 20,
+        }
+      : {
+          text: truncate(`/eve/${node.id}/a2a`, PIN_MAX_CHARS - 4),
+          x: node.x,
+          y: node.y + node.h + 16,
+        };
+    edges.push({
+      from: hub.id,
+      to: node.id,
+      protocol,
+      label: reportedEdge?.label ?? node.peer?.generatedToolName ?? protocol,
+      active: reportedEdge?.active ?? node.status !== "unreachable",
+      id: `${hub.id}->${node.id}`,
+      d,
+      pin,
+      ...(node.external ? { gate: { x: TRUST_ZONE.right, y: node.cy } } : {}),
     });
   });
 
-  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const bottoms = [
+    ...clientNodes.map((n) => n.y + n.h + 30),
+    hub.y + hub.h + 30,
+    ...rightNodes.map((n) => n.y + n.h + 36),
+  ];
+  const height = Math.max(MIN_HEIGHT, ...bottoms);
 
-  const rawEdges: TopologyEdge[] = (topology?.edges ?? []).filter((e) => byId.has(e.from) && byId.has(e.to));
-  const hasEdge = (a: string, b: string) => rawEdges.some((e) => (e.from === a && e.to === b) || (e.from === b && e.to === a));
-  for (const client of clients) {
-    if (!hasEdge(client.id, hub.id)) {
-      rawEdges.push({
-        from: client.id,
-        to: hub.id,
-        protocol: client.protocols[0] ?? "web",
-        label: client.protocols[0] ?? "web",
-        active: true,
-      });
-    }
-  }
-  for (const agent of right) {
-    if (!hasEdge(hub.id, agent.id)) {
-      const protocol = peerBySlug.get(agent.id)?.protocol ?? agent.protocols[0] ?? "a2a";
-      rawEdges.push({ from: hub.id, to: agent.id, protocol, label: protocol, active: agent.status !== "unreachable" });
-    }
-  }
+  return { nodes, edges, byId, width: GRAPH_WIDTH, height };
+}
 
-  const edges: GraphEdge[] = rawEdges.map((e, i) => ({
-    ...e,
-    id: `${e.from}->${e.to}#${e.protocol}#${i}`,
-    d: curve(byId.get(e.from)!, byId.get(e.to)!),
-  }));
-
-  return { nodes, edges, byId };
+/** Lanes a node takes part in, for dimming under the protocol filter. */
+export function nodeLanes(graph: MeshGraph, node: GraphNode): ReadonlySet<ProtocolKind> {
+  const lanes = new Set<ProtocolKind>();
+  for (const e of graph.edges) if (e.from === node.id || e.to === node.id) lanes.add(e.protocol);
+  return lanes;
 }
 
 function normalize(value: string): string {
@@ -188,7 +385,7 @@ export interface HopSegment {
   readonly arriveAt: string;
 }
 
-/** Maps one envelope to the edges it crossed, in order, so a hop can animate across the hub. */
+/** Maps one envelope to the traces it crossed, in order, so a hop can animate across the hub. */
 export function routeEnvelope(graph: MeshGraph, envelope: ProtocolEnvelope): HopSegment[] {
   const hub = graph.nodes.find((n) => n.kind === "hub");
   if (!hub) return [];
@@ -201,7 +398,7 @@ export function routeEnvelope(graph: MeshGraph, envelope: ProtocolEnvelope): Hop
   source ??= hub;
   target ??= hub;
   if (source.id === target.id) {
-    // A hub-local envelope (e.g. MCP tool call answered by the hub): pulse the ingress edge.
+    // A hub-local envelope (e.g. MCP tool call answered by the hub): pulse the ingress trace.
     const client = graph.nodes.find((n) => n.kind === "client" && n.protocols.includes(envelope.protocol));
     if (!client) return [];
     source = client;
@@ -224,6 +421,15 @@ export function routeEnvelope(graph: MeshGraph, envelope: ProtocolEnvelope): Hop
   return segments;
 }
 
-function findEdge(graph: MeshGraph, a: string, b: string): GraphEdge | undefined {
+export function findEdge(graph: MeshGraph, a: string, b: string): GraphEdge | undefined {
   return graph.edges.find((e) => (e.from === a && e.to === b) || (e.from === b && e.to === a));
+}
+
+/** Envelopes that crossed a given trace, newest first (input order is preserved). */
+export function envelopesOnEdge(
+  graph: MeshGraph,
+  edgeId: string,
+  envelopes: readonly ProtocolEnvelope[],
+): ProtocolEnvelope[] {
+  return envelopes.filter((e) => routeEnvelope(graph, e).some((s) => s.edgeId === edgeId));
 }
