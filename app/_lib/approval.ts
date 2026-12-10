@@ -23,3 +23,22 @@ export function approvalGranted(interaction: Pick<Interaction, "outcome" | "answ
   const option = interaction.request.options?.find((entry) => entry.id === optionId);
   return option?.style !== "danger";
 }
+
+/**
+ * The envelope that settled a held hand-off: the first non-held envelope on the same route at or
+ * after the hold. `newestFirst` is the envelope log's order, so the settling envelope is the last
+ * match, not the first; taking the first would give every earlier hold the latest decision.
+ */
+export function holdOutcome<E extends { source: string; target: string; timestamp: string; status: string }>(
+  hold: E,
+  newestFirst: readonly E[],
+): E | undefined {
+  const heldAt = Date.parse(hold.timestamp);
+  return newestFirst.findLast(
+    (x) =>
+      x.source === hold.source &&
+      x.target === hold.target &&
+      Date.parse(x.timestamp) >= heldAt &&
+      x.status !== "awaiting_approval",
+  );
+}

@@ -4,7 +4,7 @@ import type { ToolContext } from "eve/tools";
 import { Bash } from "just-bash";
 
 import policyCheck from "../agents/verifier/agent/tools/policy_check";
-import { approvalGranted, isApprovalRequest } from "../app/_lib/approval";
+import { approvalGranted, holdOutcome, isApprovalRequest } from "../app/_lib/approval";
 import { CHAT_PRESETS } from "../app/_lib/presets";
 import { buildDynamicToolName, normalizeAgentCard, sendA2AMessage, slugifyPeerName } from "../lib/a2a-helpers";
 import { createDemoPeerHandler } from "../lib/demo/peer";
@@ -297,5 +297,32 @@ describe("parseVerdictLine", () => {
     ["The action looks fine to me.", undefined],
   ])("%j", (text, expected) => {
     expect(parseVerdictLine(text)).toEqual(expected);
+  });
+});
+
+describe("holdOutcome", () => {
+  const env = (id: string, timestamp: string, status: string) => ({
+    id,
+    source: "hub",
+    target: "northwind-fx-risk-desk",
+    timestamp,
+    status,
+  });
+  // Newest first, as the envelope log orders them: an approved hold, then a denied one.
+  const log = [
+    env("denied-send", "2026-12-10T14:56:45Z", "error"),
+    env("hold-2", "2026-12-10T14:56:41Z", "awaiting_approval"),
+    env("approved-send", "2026-12-10T14:56:15Z", "ok"),
+    env("hold-1", "2026-12-10T14:56:02Z", "awaiting_approval"),
+    env("registered", "2026-12-10T14:47:15Z", "ok"),
+  ];
+
+  it("settles each hold with the first decision after it, not the latest one", () => {
+    expect(holdOutcome(log[3]!, log)?.id).toBe("approved-send");
+    expect(holdOutcome(log[1]!, log)?.id).toBe("denied-send");
+  });
+
+  it("leaves a hold with no later envelope unsettled", () => {
+    expect(holdOutcome(log[1]!, log.slice(1))).toBeUndefined();
   });
 });
