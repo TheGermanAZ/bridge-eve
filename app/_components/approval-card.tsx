@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
+import { approvalGranted } from "../_lib/approval";
 import { JsonView } from "./ui";
 
 type Answer = { interactionId: string; optionId?: string; text?: string };
@@ -100,11 +101,13 @@ export function ApprovalCard({
   if (status === "settled") {
     // Approvals answered yes/no read through Confirmation's accepted/rejected states.
     if (outcome === "accepted" || outcome === "declined") {
+      // "accepted" means eve took the answer; the chosen option says whether it was a yes.
+      const granted = approvalGranted(interaction);
       return (
         <Confirmation
-          approval={{ id: interactionId, approved: outcome === "accepted" }}
+          approval={{ id: interactionId, approved: granted }}
           state="approval-responded"
-          variant={outcome === "accepted" ? "success" : "destructive"}
+          variant={granted ? "success" : "destructive"}
           className="flex-row items-center gap-2 py-2"
         >
           <ConfirmationAccepted>
