@@ -4,7 +4,7 @@ import { Fragment, useEffect, useRef, type ReactNode } from "react";
 
 import type { ProtocolEnvelope } from "@/lib/contracts";
 
-import { holdOutcome } from "../_lib/approval";
+import { holdDecision, holdOutcome } from "../_lib/approval";
 
 import { clockTime, protocolMeta, shortEnvelopeId } from "./protocol-meta";
 import { CopyButton, Swatch } from "./ui";
@@ -98,7 +98,7 @@ export function EnvelopeLog({
           <span className="pill err">{notSent ? "Not sent" : "Failed"}</span>
         ) : wasHeld ? (
           <span className="r">
-            {outcome ? `${outcome.status === "ok" ? "approved" : "denied"} ${clockTime(outcome.timestamp).slice(0, 5)}` : "answered"}
+            {outcome ? `${holdDecision(outcome)} ${clockTime(outcome.timestamp).slice(0, 5)}` : "answered"}
           </span>
         ) : (
           <span className="r">{fmtMs(e.latencyMs)}</span>

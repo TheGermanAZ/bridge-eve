@@ -42,3 +42,13 @@ export function holdOutcome<E extends { source: string; target: string; timestam
       x.status !== "awaiting_approval",
   );
 }
+
+/**
+ * The decision a settling envelope records. governed_federation writes `payloadPreview.approval`
+ * only when nothing was sent ("denied", or eve's ask status, such as "cancelled" when a new
+ * message withdrew the ask). Without it the hand-off was approved, even if the send then failed.
+ */
+export function holdDecision(outcome: { payloadPreview?: Readonly<Record<string, unknown>> }): string {
+  const refusal = outcome.payloadPreview?.approval;
+  return typeof refusal === "string" && refusal !== "" ? refusal : "approved";
+}

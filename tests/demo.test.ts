@@ -4,7 +4,7 @@ import type { ToolContext } from "eve/tools";
 import { Bash } from "just-bash";
 
 import policyCheck from "../agents/verifier/agent/tools/policy_check";
-import { approvalGranted, holdOutcome, isApprovalRequest } from "../app/_lib/approval";
+import { approvalGranted, holdDecision, holdOutcome, isApprovalRequest } from "../app/_lib/approval";
 import { CHAT_PRESETS } from "../app/_lib/presets";
 import { buildDynamicToolName, normalizeAgentCard, sendA2AMessage, slugifyPeerName } from "../lib/a2a-helpers";
 import { createDemoPeerHandler } from "../lib/demo/peer";
@@ -324,5 +324,11 @@ describe("holdOutcome", () => {
 
   it("leaves a hold with no later envelope unsettled", () => {
     expect(holdOutcome(log[1]!, log.slice(1))).toBeUndefined();
+  });
+  it("names the decision: approved (sent or failed), denied, or the ask's own end such as cancelled", () => {
+    expect(holdDecision({})).toBe("approved");
+    expect(holdDecision({ payloadPreview: { tool: "governed_federation", state: "completed" } })).toBe("approved");
+    expect(holdDecision({ payloadPreview: { tool: "governed_federation", approval: "denied" } })).toBe("denied");
+    expect(holdDecision({ payloadPreview: { tool: "governed_federation", approval: "cancelled" } })).toBe("cancelled");
   });
 });
