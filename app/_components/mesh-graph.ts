@@ -90,12 +90,20 @@ function laneOf(node: TopologyNode): ProtocolKind {
   return node.protocols[0] ?? "web";
 }
 
-function describe(node: TopologyNode, peer: RegisteredPeer | undefined): Pick<MeshNode, "label" | "meta" | "metaMono"> {
+function describe(
+  node: TopologyNode,
+  peer: RegisteredPeer | undefined,
+  hubModel: MeshTopology["hubModel"],
+): Pick<MeshNode, "label" | "meta" | "metaMono"> {
   switch (node.kind) {
     case "client":
       return { label: node.label, meta: CLIENT_DOOR[laneOf(node)], metaMono: true };
     case "hub":
-      return { label: node.label || "Federation hub", meta: "auto() via AI Gateway", metaMono: false };
+      return {
+        label: node.label || "Federation hub",
+        meta: hubModel === "offline-demo" ? "offline demo model" : "auto() via AI Gateway",
+        metaMono: false,
+      };
     case "workspace-agent": {
       const skills = peer?.card.skills.map((s) => s.id) ?? [];
       return { label: node.id, meta: skills.length > 0 ? skills.join(" · ") : "workspace agent", metaMono: false };
@@ -134,7 +142,7 @@ export function buildMesh(topology: MeshTopology | null, peers: readonly Registe
 
   const nodes: MeshNode[] = base.map((n) => {
     const peer = peerBySlug.get(n.id);
-    return { id: n.id, kind: n.kind, status: n.status, protocols: n.protocols, peer, ...describe(n, peer) };
+    return { id: n.id, kind: n.kind, status: n.status, protocols: n.protocols, peer, ...describe(n, peer, topology?.hubModel) };
   });
   const clients = nodes
     .filter((n) => n.kind === "client")

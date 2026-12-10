@@ -3,6 +3,7 @@ import { call } from "eve/events";
 import { defineHook } from "eve/hooks";
 import type { ProtocolKind } from "../../../../lib/contracts";
 import { BUILT_IN_PEER_SLUGS, meshStore, newEnvelope } from "../../../../lib/mesh-store";
+import { parseVerdictLine } from "../../../../lib/verdict";
 
 /**
  * Logs the hub's cross-agent and cross-protocol hops into the mesh store, so the dashboard's
@@ -31,6 +32,17 @@ function inboundProtocol(kind: string | undefined): ProtocolKind | undefined {
     // Other channels (schedules, custom webhooks) aren't client hops.
     Match.orElse((): ProtocolKind | undefined => undefined),
   );
+}
+
+/** The verifier's `Verdict: … (risk …)` line from a subagent output, for the studio's approval callout. */
+function verdictOf(name: string, output: unknown): { verdict: string; riskScore: number } | undefined {
+  if (name !== "verifier") return undefined;
+  if (typeof output === "string") return parseVerdictLine(output);
+  try {
+    return parseVerdictLine(JSON.stringify(output) ?? "");
+  } catch {
+    return undefined;
+  }
 }
 
 function durationMs(startedAt?: string, endedAt?: string): number {
@@ -76,6 +88,7 @@ export default defineHook({
       if (observed === undefined || observed.kind !== "agent" || !WORKSPACE_PEERS.has(observed.name)) return;
       const principal = ctx.session.auth.current;
       const ok = event.data.outcome === "completed";
+      const verdict = ok ? verdictOf(observed.name, observed.output) : undefined;
       await record({
         protocol: "remote-eve",
         source: "hub",
@@ -86,12 +99,15 @@ export default defineHook({
         latencyMs: durationMs(observed.startedAt, observed.endedAt),
         status: ok ? "ok" : "error",
         summary: ok
-          ? `${observed.name} finished the delegated task.`
+          ? verdict
+            ? `${observed.name} returned verdict '${verdict.verdict}' (risk ${verdict.riskScore}).`
+            : `${observed.name} finished the delegated task.`
           : `${observed.name} call ${event.data.outcome}${event.data.reason ? `: ${event.data.reason}` : ""}.`,
         payloadPreview: {
           tool: observed.name,
           outcome: event.data.outcome,
           ...(observed.taskId !== undefined && { taskId: observed.taskId }),
+          ...(verdict !== undefined && { verdict: verdict.verdict, riskScore: verdict.riskScore }),
         },
       });
     },

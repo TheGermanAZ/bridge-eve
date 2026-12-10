@@ -110,6 +110,8 @@ export const MeshTopologySchema = Schema.Struct({
   nodes: Schema.Array(TopologyNodeSchema),
   edges: Schema.Array(TopologyEdgeSchema),
   peers: Schema.Array(RegisteredPeerSchema),
+  /** Which model the hub runs on: absent or `gateway` for AI Gateway, `offline-demo` under `pnpm demo`. */
+  hubModel: Schema.optionalKey(Schema.Literals(["gateway", "offline-demo"])),
 });
 export type MeshTopology = typeof MeshTopologySchema.Type;
 

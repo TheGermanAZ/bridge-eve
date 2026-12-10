@@ -17,6 +17,7 @@ import {
   type RegisteredPeer,
   type RemovePeerResponse,
 } from "../../../../lib/contracts";
+import { demoModeEnabled } from "../../../../lib/demo/mode";
 import { BUILT_IN_PEER_SLUGS, meshStore, newEnvelope, seedPeers } from "../../../../lib/mesh-store";
 import { demoAuth } from "../lib/demo-auth";
 
@@ -229,7 +230,10 @@ export default defineChannel({
     }),
     POST("/eve/v1/mesh/peers", async (request) => (await authorizeWrite(request)) ?? registerPeer(request)),
     DELETE("/eve/v1/mesh/peers", async (request) => (await authorizeWrite(request)) ?? removePeer(request)),
-    GET("/eve/v1/mesh/topology", async () => json(await meshStore().getTopology())),
+    GET("/eve/v1/mesh/topology", async () => {
+      const topology = await meshStore().getTopology();
+      return json(demoModeEnabled() ? { ...topology, hubModel: "offline-demo" } : topology);
+    }),
     GET("/eve/v1/mesh/envelopes", async (request) => {
       const limitParam = Number(new URL(request.url).searchParams.get("limit") ?? "50");
       const store = meshStore();
