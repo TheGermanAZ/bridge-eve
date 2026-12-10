@@ -1,43 +1,18 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Schema } from "effect";
 
+import { decodeJsonRenderSpec, extractJsonRenderSpecs } from "../app/_lib/gen-ui";
 import {
-  buildMeshHealthSpec,
-  decodeJsonRenderSpec,
-  extractJsonRenderSpecs,
-  JsonRenderSpecSchema,
-  meshCatalog,
-  meshHealthStats,
-} from "../app/_lib/gen-ui";
-import {
-  AGENT_CARD_PIN,
-  assignLanes,
-  buildGraph,
-  PIN_CHAR_W,
+  ASK_ZONE_GAP,
+  buildMesh,
+  edgeTraffic,
+  heldEnvelopes,
+  layoutFlow,
+  placeAsk,
   routeEnvelope,
-  TRUST_ZONE,
-  type MeshGraph,
+  type FlowLayout,
 } from "../app/_components/mesh-graph";
 import { mapEveToolState, type EveToolState } from "../components/ai-elements/tool-state";
-import type { MeshTopology } from "../lib/contracts";
 import { makeEnvelope, makePeer } from "./fixtures";
-
-function topologyFor(peers: MeshTopology["peers"]): MeshTopology {
-  return {
-    storageBackend: "local",
-    updatedAt: "2026-12-08T12:00:00.000Z",
-    nodes: [
-      { id: "hub", label: "hub", kind: "hub", protocols: ["web", "a2a"], status: "local-built-in" },
-      { id: "analyst", label: "analyst", kind: "workspace-agent", protocols: ["a2a"], status: "local-built-in" },
-    ],
-    edges: [{ from: "hub", to: "analyst", protocol: "a2a", label: "a2a_analyst", active: true }],
-    peers,
-  };
-}
-
-function elementsOfType(spec: ReturnType<typeof buildMeshHealthSpec>, type: string) {
-  return Object.values(spec.elements).filter((e) => e.type === type);
-}
 
 describe("mapEveToolState", () => {
   const cases: readonly [EveToolState, string][] = [
@@ -54,76 +29,6 @@ describe("mapEveToolState", () => {
 
   it.each(cases)("maps eve %s to AI SDK %s", (eve, ai) => {
     expect(mapEveToolState(eve)).toBe(ai);
-  });
-});
-
-describe("buildMeshHealthSpec", () => {
-  it("builds a spec that decodes and passes the shadcn catalog's own prop validation", () => {
-    const peers = [makePeer("analyst"), makePeer("acme", { status: "unreachable" })];
-    const envelopes = [
-      makeEnvelope({ protocol: "a2a", forwardedPrincipal: true, latencyMs: 100 }),
-      makeEnvelope({ protocol: "mcp", forwardedPrincipal: false, latencyMs: 300 }),
-      makeEnvelope({ protocol: "web", forwardedPrincipal: false, latencyMs: 20 }),
-    ];
-    const spec = buildMeshHealthSpec(topologyFor(peers), peers, envelopes, "vercel-blob");
-
-    expect(spec.root).toBe("root");
-    expect(spec.elements.root?.type).toBe("Card");
-    expect(Schema.decodeUnknownExit(JsonRenderSpecSchema)(spec)._tag).toBe("Success");
-    const validation = meshCatalog.validate(spec);
-    expect(validation.error?.issues ?? []).toEqual([]);
-    expect(validation.success).toBe(true);
-  });
-
-  it("reports forwarding on cross-agent hops only, and the hop success rate", () => {
-    const envelopes = [
-      makeEnvelope({ protocol: "a2a", forwardedPrincipal: true }),
-      makeEnvelope({ protocol: "a2a", forwardedPrincipal: false, status: "error" }),
-      // A browser turn never forwards a principal; it must not drag the hop percentage down.
-      makeEnvelope({ protocol: "web", forwardedPrincipal: false }),
-    ];
-    const stats = meshHealthStats([], envelopes);
-    expect(stats.forwardedPct).toBe(50);
-    expect(stats.successPct).toBe(67);
-    expect(stats.errors).toBe(1);
-
-    const spec = buildMeshHealthSpec(null, [], envelopes, null);
-    const progress = elementsOfType(spec, "Progress").map((e) => e.props.value);
-    expect(progress).toEqual([50, 67]);
-    expect(elementsOfType(spec, "Alert")[0]?.props).toMatchObject({ type: "error", title: "1 hop failed" });
-  });
-
-  it("prioritises pending approvals over unreachable peers in the governance alert", () => {
-    const peers = [makePeer("acme", { status: "unreachable" })];
-    const spec = buildMeshHealthSpec(null, peers, [makeEnvelope({ status: "awaiting_approval" })], "local");
-    expect(elementsOfType(spec, "Alert")[0]?.props).toMatchObject({ type: "warning" });
-    expect(String(elementsOfType(spec, "Alert")[0]?.props.title)).toContain("awaiting approval");
-  });
-
-  it("lists every protocol in the table and every peer in the accordion", () => {
-    const peers = [makePeer("analyst"), makePeer("verifier")];
-    const spec = buildMeshHealthSpec(topologyFor(peers), peers, [makeEnvelope({ protocol: "acp" })], "local");
-    const table = elementsOfType(spec, "Table")[0]!;
-    expect((table.props.rows as string[][]).map((row) => row[0])).toEqual(["web", "acp", "mcp", "a2a", "remote-eve"]);
-    const accordion = elementsOfType(spec, "Accordion")[0]!;
-    expect((accordion.props.items as { title: string }[]).map((i) => i.title)).toEqual([
-      "Peer analyst · a2a_analyst · online",
-      "Peer verifier · a2a_verifier · online",
-    ]);
-  });
-
-  it("shows an empty mesh without an accordion and with a neutral alert", () => {
-    const spec = buildMeshHealthSpec(null, [], [], null);
-    expect(elementsOfType(spec, "Accordion")).toHaveLength(0);
-    expect(elementsOfType(spec, "Alert")[0]?.props).toMatchObject({ type: "info", title: "No traffic yet" });
-    expect(meshCatalog.validate(spec).success).toBe(true);
-  });
-
-  it("every child key points at a defined element", () => {
-    const spec = buildMeshHealthSpec(topologyFor([]), [], [makeEnvelope()], "local");
-    for (const element of Object.values(spec.elements)) {
-      for (const child of element.children ?? []) expect(spec.elements).toHaveProperty(child);
-    }
   });
 });
 
@@ -178,136 +83,146 @@ describe("extractJsonRenderSpecs", () => {
   });
 });
 
-/** Splits an orthogonal path into its straight segments. */
-function segmentsOf(d: string): { x1: number; y1: number; x2: number; y2: number }[] {
-  const tokens = d.match(/[MHV]\s*-?[\d.]+(?:\s+-?[\d.]+)?/g) ?? [];
-  const out: { x1: number; y1: number; x2: number; y2: number }[] = [];
-  let x = 0;
-  let y = 0;
-  for (const token of tokens) {
-    const [cmd, ...nums] = token.trim().split(/\s+|(?<=[MHV])/).filter(Boolean);
-    const values = nums.map(Number);
-    if (cmd === "M") [x, y] = values as [number, number];
-    else if (cmd === "H") {
-      out.push({ x1: x, y1: y, x2: values[0]!, y2: y });
-      x = values[0]!;
-    } else if (cmd === "V") {
-      out.push({ x1: x, y1: y, x2: x, y2: values[0]! });
-      y = values[0]!;
-    }
-  }
-  return out;
+function inside(layout: FlowLayout, id: string): boolean {
+  const r = layout.rects.get(id)!;
+  const z = layout.zone;
+  return r.x >= z.x0 && r.x + r.w <= z.x1 && r.y >= z.y0 && r.y + r.h <= z.y1;
 }
 
-function pinBoxes(graph: MeshGraph) {
-  return graph.edges.map((e) => ({
-    id: e.id,
-    x1: e.pin.x,
-    x2: e.pin.x + e.pin.text.length * PIN_CHAR_W,
-    y1: e.pin.y - 12,
-    y2: e.pin.y + 3,
-  }));
-}
+describe("buildMesh", () => {
+  const peers = [
+    makePeer("analyst", { status: "local-built-in", protocol: "remote-eve" }),
+    makePeer("verifier", { status: "local-built-in", protocol: "remote-eve" }),
+    makePeer("acme-research"),
+  ];
 
-describe("buildGraph schematic layout", () => {
-  const external = makePeer("ext-risk-auditor", { protocol: "remote-eve" });
-  const graph = buildGraph(null, [external]);
-
-  it("routes every trace orthogonally", () => {
-    for (const edge of graph.edges) {
-      expect(edge.d).toMatch(/^M[\d.]+ [\d.]+( [HV][\d.]+)+$/);
-      for (const seg of segmentsOf(edge.d)) expect(seg.x1 === seg.x2 || seg.y1 === seg.y2).toBe(true);
-    }
+  it("falls back to the hub's usual shape and adds registered peers", () => {
+    const model = buildMesh(null, peers);
+    expect(model.clients.map((n) => n.id)).toEqual(["web-client", "mcp-client", "a2a-client", "acp-client"]);
+    expect(model.workspace.map((n) => n.id)).toEqual(["analyst", "verifier"]);
+    expect(model.external.map((n) => n.id)).toEqual(["acme-research"]);
+    expect(model.hub.label).toBe("Federation hub");
   });
 
-  it("keeps the hub and workspace agents inside the trust zone and partner peers outside it", () => {
-    for (const node of graph.nodes) {
-      const inside = node.x >= TRUST_ZONE.x && node.x + node.w <= TRUST_ZONE.right;
-      if (node.kind === "hub" || node.kind === "workspace-agent") expect(inside, node.id).toBe(true);
-      if (node.kind === "client") expect(node.x + node.w).toBeLessThan(TRUST_ZONE.x);
-      if (node.kind === "external-a2a") expect(node.x).toBeGreaterThan(TRUST_ZONE.right);
-    }
+  it("marks only hops to external peers as leaving the trust zone", () => {
+    const model = buildMesh(null, peers);
+    expect(model.edges.filter((e) => e.external).map((e) => e.id)).toEqual(["hub>acme-research"]);
+    expect(model.edges.find((e) => e.id === "hub>analyst")?.protocol).toBe("remote-eve");
   });
 
-  it("prints each front door's pinout", () => {
-    const pins = graph.edges.map((e) => e.pin.text);
-    expect(pins).toEqual(
-      expect.arrayContaining(["eve acp --url", "/eve/hub/mcp", "/eve/hub/v1", "/eve/analyst/a2a", "/eve/verifier/a2a", AGENT_CARD_PIN]),
-    );
+  it("names each node from what the app knows: front door, skills, host and card version", () => {
+    const model = buildMesh(null, peers);
+    expect(model.byId.get("mcp-client")?.meta).toBe("/eve/hub/v1/mcp");
+    expect(model.byId.get("analyst")?.meta).toBe("answer");
+    expect(model.byId.get("acme-research")?.meta).toBe("acme-research.example.com · 1.0.0");
   });
+});
 
-  it("puts the ctx.ask gate on the cross-boundary trace and the Agent Card pin below it", () => {
-    const edge = graph.edges.find((e) => e.to === "ext-risk-auditor")!;
-    const node = graph.byId.get("ext-risk-auditor")!;
-    expect(edge.protocol).toBe("remote-eve");
-    expect(edge.gate).toEqual({ x: TRUST_ZONE.right, y: node.cy });
-    expect(edge.pin.text).toBe(AGENT_CARD_PIN);
-    expect(edge.pin.y - 12).toBeGreaterThan(node.cy);
-    expect(edge.pin.x + AGENT_CARD_PIN.length * PIN_CHAR_W).toBeLessThan(edge.gate!.x - 10);
-    expect(graph.edges.filter((e) => e.gate)).toHaveLength(1);
-  });
-
-  it("never overlaps two pin labels, even with a crowded registry", () => {
-    const crowded = buildGraph(null, [
-      external,
-      makePeer("acme", { status: "local-built-in" }),
-      makePeer("partner-two"),
-      makePeer("partner-three"),
-    ]);
-    for (const g of [graph, crowded]) {
-      const boxes = pinBoxes(g);
-      for (const a of boxes)
-        for (const b of boxes) {
-          if (a.id >= b.id) continue;
-          const overlap = a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
-          expect(overlap, `${a.id} / ${b.id}`).toBe(false);
-        }
-    }
-  });
-
-  it("gives bent traces their own lanes so no two vertical runs share a column", () => {
-    const crowded = buildGraph(null, [makePeer("a"), makePeer("b"), makePeer("c"), makePeer("d")]);
-    const verticals = crowded.edges.flatMap((e) => segmentsOf(e.d).filter((s) => s.x1 === s.x2 && s.y1 !== s.y2));
-    for (const a of verticals)
-      for (const b of verticals) {
-        if (a === b || a.x1 !== b.x1) continue;
-        const [a1, a2] = [Math.min(a.y1, a.y2), Math.max(a.y1, a.y2)];
-        const [b1, b2] = [Math.min(b.y1, b.y2), Math.max(b.y1, b.y2)];
-        expect(a1 < b2 && b1 < a2).toBe(false);
-      }
-  });
-
-  it("nests climbing and descending lanes", () => {
-    const lanes = assignLanes(
-      [
-        { y0: 100, y1: 50 },
-        { y0: 150, y1: 120 },
-        { y0: 200, y1: 200 },
-        { y0: 240, y1: 300 },
-        { y0: 280, y1: 400 },
-      ],
-      300,
-      400,
-    );
-    expect(lanes[2]).toBeNull();
-    expect(lanes[0]!).toBeLessThan(lanes[1]!);
-    expect(lanes[3]!).toBeGreaterThan(lanes[4]!);
-  });
+describe("routing envelopes onto strands", () => {
+  const model = buildMesh(null, [makePeer("acme-research")]);
 
   it("routes a client-to-agent envelope across the hub in two hops", () => {
-    const segments = routeEnvelope(graph, {
-      envelopeId: "e1",
-      timestamp: "2026-12-08T12:00:00.000Z",
-      protocol: "mcp",
-      source: "mcp-client",
-      target: "analyst",
-      method: "tools/call",
-      principalId: "user:test",
-      forwardedPrincipal: true,
-      latencyMs: 10,
-      status: "ok",
-      summary: "",
-    });
+    const segments = routeEnvelope(model, { protocol: "mcp", source: "mcp-client", target: "analyst" });
     expect(segments.map((s) => s.arriveAt)).toEqual(["hub", "analyst"]);
+  });
+
+  it("counts traffic per strand", () => {
+    const traffic = edgeTraffic(model, [
+      makeEnvelope({ source: "hub", target: "acme-research" }),
+      makeEnvelope({ source: "hub", target: "acme-research" }),
+      makeEnvelope({ protocol: "acp", source: "acp-client", target: "hub" }),
+    ]);
+    expect(traffic.get("hub>acme-research")?.count).toBe(2);
+    expect(traffic.get("acp-client>hub")?.count).toBe(1);
+    expect(traffic.get("hub>verifier")?.count).toBe(0);
+  });
+
+  it("keeps a hold until a later ok or error envelope settles the same hop", () => {
+    const held = makeEnvelope({ status: "awaiting_approval" });
+    const other = makeEnvelope({ target: "verifier" });
+    expect(heldEnvelopes([other, held]).map((e) => e.envelopeId)).toEqual([held.envelopeId]);
+    const denied = makeEnvelope({ status: "error", latencyMs: 0 });
+    expect(heldEnvelopes([denied, other, held])).toEqual([]);
+  });
+});
+
+describe("layoutFlow", () => {
+  const peers = [makePeer("acme-research"), makePeer("legacy", { status: "unreachable" })];
+  const model = buildMesh(null, peers);
+
+  it.each([
+    [1064, 836],
+    [760, 640],
+  ])("keeps the hub and workspace agents inside the zone and partners outside it at %ix%i", (W, H) => {
+    const layout = layoutFlow(model, W, H);
+    expect(layout.vertical).toBe(false);
+    for (const id of ["hub", "analyst", "verifier"]) expect(inside(layout, id), id).toBe(true);
+    for (const id of ["acme-research", "legacy"]) expect(layout.rects.get(id)!.x).toBeGreaterThan(layout.zone.x1);
+    for (const c of model.clients) expect(layout.rects.get(c.id)!.x + layout.rects.get(c.id)!.w).toBeLessThan(layout.zone.x0);
+  });
+
+  it("puts a ctx.ask gate exactly where each external strand crosses the zone border", () => {
+    const layout = layoutFlow(model, 1064, 836);
+    for (const edge of model.edges) {
+      const gate = layout.curves.get(edge.id)!.gate;
+      if (!edge.external) {
+        expect(gate).toBeUndefined();
+        continue;
+      }
+      expect(gate!.x).toBeCloseTo(layout.zone.x1, 0);
+      expect(gate!.s).toBeGreaterThan(0);
+      expect(gate!.s).toBeLessThan(1);
+    }
+  });
+
+  it("runs top to bottom on a phone and grows to fit", () => {
+    const layout = layoutFlow(model, 390, 0, 300);
+    expect(layout.vertical).toBe(true);
+    expect(inside(layout, "hub")).toBe(true);
+    const acme = layout.rects.get("acme-research")!;
+    expect(acme.y).toBeGreaterThanOrEqual(layout.zone.y1 + 300);
+    expect(layout.H).toBeGreaterThan(acme.y + acme.h);
+    for (const r of layout.rects.values()) expect(r.x + r.w).toBeLessThanOrEqual(390);
+  });
+});
+
+describe("placeAsk", () => {
+  const model = buildMesh(null, [makePeer("acme-research"), makePeer("legacy")]);
+  const box = { w: 328, h: 230 };
+
+  it.each([
+    [1064, 836],
+    [1440 - 376, 900 - 64],
+    [900, 700],
+  ])("keeps the callout clear of the trust-zone border at %ix%i", (W, H) => {
+    const layout = layoutFlow(model, W, H);
+    for (const edgeId of ["hub>acme-research", "hub>legacy"]) {
+      const at = placeAsk(layout, edgeId, box)!;
+      expect(at.left).toBeGreaterThanOrEqual(layout.zone.x1 + ASK_ZONE_GAP);
+      expect(at.top).toBeGreaterThanOrEqual(0);
+      expect(at.ox).toBeGreaterThanOrEqual(14);
+      expect(at.ox).toBeLessThanOrEqual(box.w - 14);
+    }
+  });
+
+  it("sits above a single peer card instead of on top of it", () => {
+    const lone = buildMesh(null, [makePeer("sample-external-research")]);
+    const layout = layoutFlow(lone, 904, 736);
+    const at = placeAsk(layout, "hub>sample-external-research", { w: 296, h: 56 })!;
+    const peer = layout.rects.get("sample-external-research")!;
+    expect(at.below).toBe(false);
+    expect(at.top + 56).toBeLessThanOrEqual(peer.y - 12);
+  });
+
+  it("hangs below the zone on a phone, pointing up at the gate", () => {
+    const layout = layoutFlow(model, 390, 0, 300);
+    const at = placeAsk(layout, "hub>acme-research", box)!;
+    expect(at.below).toBe(true);
+    expect(at.top).toBeGreaterThan(layout.zone.y1);
+    expect(at.width).toBe(390 - 32);
+  });
+
+  it("has nothing to place for a hop that stays inside the zone", () => {
+    expect(placeAsk(layoutFlow(model, 1064, 836), "hub>analyst", box)).toBeNull();
   });
 });
