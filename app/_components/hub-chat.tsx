@@ -27,6 +27,7 @@ import {
   ToolOutput,
 } from "@/components/ai-elements/tool";
 
+import { isApprovalRequest } from "../_lib/approval";
 import { extractJsonRenderSpecs } from "../_lib/gen-ui";
 import { ApprovalCard } from "./approval-card";
 import { GenUiRenderer } from "./gen-ui-renderer";
@@ -66,7 +67,7 @@ function setSessionParam(sessionId: string | undefined) {
 }
 
 function isOpenApproval(interaction: Interaction): boolean {
-  return interaction.status === "open" && interaction.request.kind === "approval";
+  return interaction.status === "open" && isApprovalRequest(interaction.request);
 }
 
 /** Every approval ctx.ask in the transcript, oldest first, inline or attached to a tool call. */
@@ -74,8 +75,8 @@ function approvalsIn(messages: readonly EveMessage[]): Interaction[] {
   const found: Interaction[] = [];
   for (const message of messages) {
     for (const part of message.parts) {
-      if (part.type === "interaction" && part.request.kind === "approval") found.push(part);
-      if (part.type === "tool" && part.interaction?.request.kind === "approval") found.push(part.interaction);
+      if (part.type === "interaction" && isApprovalRequest(part.request)) found.push(part);
+      if (part.type === "tool" && part.interaction && isApprovalRequest(part.interaction.request)) found.push(part.interaction);
     }
   }
   return found;
@@ -158,8 +159,8 @@ export function useHub({
     }
   }
   const strayInteractions = openInteractions(agent.view).filter((i) => !renderedInteractionIds.has(i.interactionId));
-  const strayApprovals = strayInteractions.filter((i) => i.request.kind === "approval") as unknown as Interaction[];
-  const strayOthers = strayInteractions.filter((i) => i.request.kind !== "approval") as unknown as Interaction[];
+  const strayApprovals = strayInteractions.filter((i) => isApprovalRequest(i.request)) as unknown as Interaction[];
+  const strayOthers = strayInteractions.filter((i) => !isApprovalRequest(i.request)) as unknown as Interaction[];
 
   const approvals = [...approvalsIn(agent.messages), ...strayApprovals];
   const pendingApproval = approvals.find(isOpenApproval);
@@ -455,7 +456,10 @@ function PartView({
         <ApprovalCard interaction={part} disabled={disabled} onRespond={onRespond} />
       );
     case "tool":
-      return part.hidden ? null : <ToolCall part={part} disabled={disabled} onRespond={onRespond} />;
+      // eve's task plumbing (eve__task_wait, eve__task_cancel) says nothing the transcript doesn't.
+      return part.hidden || part.name.startsWith("eve__task_") ? null : (
+        <ToolCall part={part} disabled={disabled} onRespond={onRespond} />
+      );
   }
 }
 
