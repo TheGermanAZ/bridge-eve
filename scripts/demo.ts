@@ -1,22 +1,27 @@
 /**
- * `pnpm demo`: the whole studio offline, in one command.
+ * `pnpm demo`: the whole studio offline, in one command. `pnpm live`: the same studio on real
+ * models (`--live`).
  *
  *   1. Starts the demo external A2A peer (`lib/demo/peer.ts`) on its own port, a different origin
  *      from the hub, as a real external agent would be.
- *   2. Starts `next dev` with `BRIDGE_MOCK_MODEL=1`, so the hub, analyst, and verifier run on the
- *      scripted models in `lib/demo/responders.ts`. No AI Gateway key, no Blob token.
+ *   2. Starts `next dev`. Offline, with `BRIDGE_MOCK_MODEL=1`, so the hub, analyst, and verifier run
+ *      on the scripted models in `lib/demo/responders.ts`: no AI Gateway key, no Blob token. Live,
+ *      without it, so they run on AI Gateway, or on Anthropic directly when `ANTHROPIC_API_KEY` is
+ *      the only credential (see `lib/models.ts`). Live mode reads `.env.local` and `.env` first.
  *   3. Waits for the hub, then registers the peer through the hub's own mesh API (a real Agent
  *      Card probe), so the mesh shows an external node and `a2a_<slug>` exists on the next turn.
  *
- * The mesh lives in `.data/demo/` and starts empty on every run; pass `--keep` to keep it.
+ * The mesh lives in `.data/demo/` (`.data/live/` live) and starts empty on every run; pass
+ * `--keep` to keep it.
  *
  *   pnpm demo [--port 3104] [--peer-port 3105] [--keep]
+ *   pnpm live [--port 3104] [--peer-port 3105] [--keep]
  *
  * Runtime imports stay inside `node:` builtins and `lib/demo/peer.ts`, which has no imports itself,
  * so Node's type stripping runs this file without a build step.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createConnection } from "node:net";
 import { dirname, join, resolve } from "node:path";
@@ -31,16 +36,34 @@ const { values: args } = parseArgs({
     port: { type: "string", default: process.env.PORT ?? "3104" },
     "peer-port": { type: "string", default: process.env.BRIDGE_DEMO_PEER_PORT ?? "3105" },
     keep: { type: "boolean", default: false },
+    live: { type: "boolean", default: false },
   },
 });
+
+const live = args.live;
 
 const port = Number(args.port);
 const peerPort = Number(args["peer-port"]);
 const origin = `http://127.0.0.1:${port}`;
 const peerOrigin = `http://127.0.0.1:${peerPort}`;
-const dataDir = join(ROOT, ".data", "demo");
+const dataDir = join(ROOT, ".data", live ? "live" : "demo");
+const tag = live ? "live" : "demo";
 
-const log = (line: string) => console.log(`\x1b[36m[demo]\x1b[0m ${line}`);
+const log = (line: string) => console.log(`\x1b[36m[${tag}]\x1b[0m ${line}`);
+
+/** Model credentials live mode can run on; `lib/models.ts` decides between them. */
+const MODEL_CREDENTIALS = ["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN", "ANTHROPIC_API_KEY"] as const;
+
+/**
+ * Loads the env files `next dev` would, in its order, so this script can check for a model
+ * credential before starting anything. Variables already in the environment win, as in Next.
+ */
+function loadEnvFiles(): void {
+  for (const name of [".env.development.local", ".env.local", ".env.development", ".env"]) {
+    const file = join(ROOT, name);
+    if (existsSync(file)) process.loadEnvFile(file);
+  }
+}
 
 function portInUse(target: number): Promise<boolean> {
   return new Promise((done) => {
@@ -121,6 +144,16 @@ async function registerPeer(url: string): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  if (live) {
+    loadEnvFiles();
+    if (!MODEL_CREDENTIALS.some((name) => process.env[name]?.trim())) {
+      console.error(
+        "pnpm live needs a model credential: ANTHROPIC_API_KEY, or AI_GATEWAY_API_KEY / VERCEL_OIDC_TOKEN, in the environment or .env.local.",
+      );
+      process.exit(1);
+    }
+  }
+
   for (const [label, target] of [
     ["studio", port],
     ["demo peer", peerPort],
@@ -139,7 +172,9 @@ async function main(): Promise<void> {
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    BRIDGE_MOCK_MODEL: "1",
+    BRIDGE_MOCK_MODEL: live ? "" : "1",
+    // Keep `next dev` from writing its agent rules into AGENTS.md (see next.config.ts).
+    BRIDGE_STUDIO_SCRIPT: "1",
     PORT: String(port),
     BRIDGE_DATA_DIR: dataDir,
     BRIDGE_PUBLIC_ORIGIN: origin,
@@ -189,27 +224,41 @@ async function main(): Promise<void> {
     await registerPeer(peerOrigin);
     await waitFor(origin, 180_000, next); // compile the studio page before anyone opens it
   } catch (error) {
-    console.error(`\n[demo] setup failed: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`\n[${tag}] setup failed: ${error instanceof Error ? error.message : String(error)}`);
     stop(1);
     return;
   }
 
   const research = DEMO_PERSONAS.find((p) => p.id === "research")!;
+  const models = live ? await liveModelsLine() : "scripted offline models (BRIDGE_MOCK_MODEL=1); no AI Gateway key needed";
   console.log(
     [
       "",
-      `\x1b[1mbridge-eve offline demo is ready:\x1b[0m  http://localhost:${port}`,
+      `\x1b[1mbridge-eve ${live ? "live studio" : "offline demo"} is ready:\x1b[0m  http://localhost:${port}`,
       "",
-      "  Models     scripted offline models (BRIDGE_MOCK_MODEL=1); no AI Gateway key needed",
+      `  Models     ${models}`,
       `  Mesh data  ${dataDir} (reset on each run; --keep to keep)`,
       `  Peer       Northwind FX Risk Desk at ${peerOrigin} (registered)`,
       `  Register   ${peerOrigin}${research.cardPath} in the Peers panel to add ${research.name}`,
       `  Protocols  pnpm smoke:protocols --base-url ${origin}`,
       "",
-      "  Walkthrough: README.md → Offline demo. Ctrl-C stops everything.",
+      `  Walkthrough: README.md → ${live ? "Run against Claude with an Anthropic key" : "Offline demo"}. Ctrl-C stops everything.`,
       "",
     ].join("\n"),
   );
+}
+
+/** What the running hub reports it is on, so the banner can't disagree with the studio. */
+async function liveModelsLine(): Promise<string> {
+  try {
+    const topology = (await (await fetch(`${origin}/eve/hub/v1/mesh/topology`)).json()) as { hubModel?: string; hubModelId?: string };
+    if (topology.hubModel === "anthropic") {
+      return `Anthropic API directly (hub ${topology.hubModelId}; analyst and verifier on their Anthropic models)`;
+    }
+    return "AI Gateway (hub auto(), analyst and verifier on their Gateway models)";
+  } catch {
+    return "real models (see lib/models.ts)";
+  }
 }
 
 void main();

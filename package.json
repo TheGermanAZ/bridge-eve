@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "next dev",
     "demo": "node --experimental-strip-types scripts/demo.ts",
+    "live": "node --experimental-strip-types scripts/demo.ts --live",
     "dev:hub": "eve dev --agent hub",
     "dev:analyst": "eve dev --agent analyst",
     "dev:verifier": "eve dev --agent verifier",

@@ -2,10 +2,10 @@ import type { NextConfig } from "next";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 import { withEve } from "eve/next";
 
-// `pnpm demo` (BRIDGE_MOCK_MODEL=1) leaves the repo's AGENTS.md alone: no generated agent rules.
-const demo = process.env.BRIDGE_MOCK_MODEL === "1";
+// `pnpm demo` and `pnpm live` (scripts/demo.ts) leave the repo's AGENTS.md alone: no generated agent rules.
+const studioScript = process.env.BRIDGE_MOCK_MODEL === "1" || process.env.BRIDGE_STUDIO_SCRIPT === "1";
 
-const nextConfig: NextConfig = demo ? { agentRules: false, experimental: { agentUpgrade: false } } : {};
+const nextConfig: NextConfig = studioScript ? { agentRules: false, experimental: { agentUpgrade: false } } : {};
 
 type RewritesOption = NonNullable<NextConfig["rewrites"]>;
 type Rewrites = Awaited<ReturnType<Extract<RewritesOption, () => unknown>>>;

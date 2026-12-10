@@ -12,13 +12,14 @@ import {
   RegisterPeerRequestSchema,
   RemovePeerRequestSchema,
   type EnvelopesResponse,
+  type MeshTopology,
   type PeersResponse,
   type RegisterPeerResponse,
   type RegisteredPeer,
   type RemovePeerResponse,
 } from "../../../../lib/contracts";
-import { demoModeEnabled } from "../../../../lib/demo/mode";
 import { BUILT_IN_PEER_SLUGS, meshStore, newEnvelope, seedPeers } from "../../../../lib/mesh-store";
+import { anthropicModelId, modelBackend } from "../../../../lib/models";
 import { demoAuth } from "../lib/demo-auth";
 
 /**
@@ -221,6 +222,18 @@ async function authorizeWrite(request: Request): Promise<Response | undefined> {
   return result instanceof Response ? result : undefined;
 }
 
+/** Tells the studio which model the hub runs on, for the hub node's label. */
+function hubModelFields(): Pick<MeshTopology, "hubModel" | "hubModelId"> {
+  switch (modelBackend()) {
+    case "offline-demo":
+      return { hubModel: "offline-demo" };
+    case "anthropic":
+      return { hubModel: "anthropic", hubModelId: anthropicModelId("hub") };
+    case "gateway":
+      return {};
+  }
+}
+
 export default defineChannel({
   routes: [
     GET("/eve/v1/mesh/peers", async () => {
@@ -232,7 +245,7 @@ export default defineChannel({
     DELETE("/eve/v1/mesh/peers", async (request) => (await authorizeWrite(request)) ?? removePeer(request)),
     GET("/eve/v1/mesh/topology", async () => {
       const topology = await meshStore().getTopology();
-      return json(demoModeEnabled() ? { ...topology, hubModel: "offline-demo" } : topology);
+      return json({ ...topology, ...hubModelFields() });
     }),
     GET("/eve/v1/mesh/envelopes", async (request) => {
       const limitParam = Number(new URL(request.url).searchParams.get("limit") ?? "50");
