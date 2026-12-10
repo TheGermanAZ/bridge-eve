@@ -8,7 +8,7 @@ export const CHAT_PRESETS: readonly { id: string; label: string; prompt: string;
     label: "Run parallel analysis and compliance audit",
     hint: "analyst and verifier",
     prompt:
-      "Run a parallel analysis and compliance audit: delegate the data analysis to the analyst over A2A (Code Mode) and, at the same time, ask the verifier over A2A to audit the result for compliance. Forward my principal on both hops, then reconcile the two answers into one report with the envelope ids you used.",
+      "Run a parallel analysis and compliance audit of our open EUR receivables: Lyon 420,000, Milan 310,000, Porto 285,000, and Ghent 235,000, with 8.2% annual EUR volatility. In one Code Mode program, have the analyst compute the total exposure, the 1-month VaR at 95%, and the largest deal's share, and at the same time ask the verifier to audit reporting these aggregate figures in an internal risk review that stays inside the workspace. Then reconcile the two answers into one report and list the hops.",
   },
   {
     id: "discover",
@@ -22,7 +22,7 @@ export const CHAT_PRESETS: readonly { id: string; label: string; prompt: string;
     label: "Governed cross-boundary delegation",
     hint: "asks via ctx.ask",
     prompt:
-      "Delegate a task across the trust boundary to an external A2A peer. Before any data leaves the workspace, ask me for approval with ctx.ask, showing exactly which peer, which tool, and which principal will be forwarded.",
+      "Get an FX hedge quote from a registered external A2A peer for our open EUR receivables due in 3 months: Lyon 420,000, Milan 310,000, Porto 285,000, and Ghent 235,000. Have the analyst total the exposure while the verifier checks sharing only that aggregate figure (no deal or customer names) across the trust boundary. Then send the aggregate through governed_federation, so I approve with ctx.ask before anything leaves the workspace, and tell me which peer, which tool, and whether my identity was forwarded.",
   },
 ];
 
