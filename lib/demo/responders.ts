@@ -323,7 +323,7 @@ export function choosePeerTool(tools: readonly MockModelTool[]): MockModelTool |
 }
 
 const HOPS_WORKSPACE = [
-  "1. web → hub: eve HTTP session turn",
+  "1. you → hub: one session turn, over whichever door you used (web, MCP, A2A, or ACP)",
   "2. hub → analyst ∥ verifier: workspace subagents in one parallel step, your principal forwarded",
 ];
 
