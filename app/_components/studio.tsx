@@ -1,326 +1,538 @@
 "use client";
 
+import { Tabs, TabsIndicator, TabsList, TabsTab } from "@ui-sdk/react/tabs";
 import { track } from "@vercel/analytics";
-import { LayoutGrid, Pause, Play, Plug, RefreshCw, Sun } from "lucide-react";
+import { APPROVE_OPTION_ID, DENY_OPTION_ID } from "eve/events";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { Button } from "@/components/ui/button";
 import { BRIDGE_ROUTES, type ProtocolEnvelope, type ProtocolKind } from "@/lib/contracts";
-import { cn } from "@/lib/utils";
 
 import { mountAgentBridge } from "../_lib/agent-bridge";
-import { applyFinish, currentFinish, readStoredFinish, type Finish } from "../_lib/finish";
-import { buildMeshHealthSpec } from "../_lib/gen-ui";
-import { focusGovernanceApproval, type GovernanceState } from "./approval-card";
-import { ConnectDeck, ConnectDrawer, type ConnectTab } from "./connect-drawer";
-import { EnvelopeInspector, EnvelopeTable, ProtocolFilter } from "./envelope-stream";
-import { GenUiRenderer } from "./gen-ui-renderer";
-import { HubChat } from "./hub-chat";
-import { buildGraph, envelopesOnEdge } from "./mesh-graph";
+import { ConnectDrawer, isConnectTab, type ConnectTab } from "./connect-drawer";
+import { EnvelopeLog, type HeldDetail } from "./envelope-log";
+import { HubChat, useHub } from "./hub-chat";
+import { MeshFlow, type AskView, type MeshFlowHandle, type Scope } from "./mesh-flow";
+import { buildMesh, edgeTraffic, heldEnvelopes, routeEnvelope, type MeshModel } from "./mesh-graph";
 import { PeerRegistry, type PeerPreset } from "./peer-registry";
-import { protocolMeta, relativeTime } from "./protocol-meta";
-import { SelectionStrip, TopologyGraph, type GateState, type HopPulse, type SchematicSelection } from "./topology-graph";
-import { IconButton, Panel, studioButton } from "./ui";
-import { useMesh, type MeshConnection } from "./use-mesh";
+import { clockTime, FILTER_LANES, isProtocol, protocolMeta } from "./protocol-meta";
+import { Swatch } from "./ui";
+import { useMesh } from "./use-mesh";
 
 const PRESETS: readonly PeerPreset[] = [
   { slug: "analyst", name: "analyst", path: BRIDGE_ROUTES.analystA2A, blurb: "Code Mode data analysis" },
   { slug: "verifier", name: "verifier", path: BRIDGE_ROUTES.verifierA2A, blurb: "Compliance verification" },
 ];
 
-const MAX_PULSES = 24;
-const FRESH_MS = 2600;
+const WINDOW_MS = 15 * 60_000;
+const FRESH_MS = 1200;
+const SETTLED_MS = 4200;
 
-function scrollToId(id: string) {
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  document.getElementById(id)?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" });
+type Lane = ProtocolKind | "all";
+const LANES: readonly Lane[] = ["all", ...FILTER_LANES];
+
+const GOVERNED_PROMPT =
+  "Delegate a task across the trust boundary to an external A2A peer. Before any data leaves the workspace, ask me for approval with ctx.ask, showing exactly which peer, which tool, and which principal will be forwarded.";
+
+function reducedMotion(): boolean {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function scrollIntoView(el: Element | null) {
+  el?.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "nearest" });
+}
+
+function isTyping(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+}
+
+function inputOf(call: { readonly input?: unknown } | undefined): Record<string, unknown> {
+  return call?.input && typeof call.input === "object" ? (call.input as Record<string, unknown>) : {};
+}
+
+/** The external hop a ctx.ask is about: its `peerSlug`, or the peer behind an `a2a_<slug>` tool. */
+function askedEdge(model: MeshModel, call: { readonly name: string; readonly input?: unknown } | undefined): string | null {
+  const slug = inputOf(call).peerSlug;
+  const node =
+    (typeof slug === "string" ? model.external.find((n) => n.id === slug) : undefined) ??
+    model.external.find((n) => n.peer?.generatedToolName === call?.name);
+  return node ? `${model.hub.id}>${node.id}` : null;
+}
+
+function touches(model: MeshModel, envelope: ProtocolEnvelope, scope: NonNullable<Scope>): boolean {
+  const segments = routeEnvelope(model, envelope);
+  if (scope.kind === "edge") return segments.some((s) => s.edgeId === scope.id);
+  return segments.some((s) => s.edgeId.split(">").includes(scope.id));
 }
 
 export function Studio({ initialSessionId }: { readonly initialSessionId?: string }) {
-  const [pulses, setPulses] = useState<readonly HopPulse[]>([]);
-  const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [protocolFilter, setProtocolFilter] = useState<ProtocolKind | null>(null);
-  const [selection, setSelection] = useState<SchematicSelection>({ kind: "node", id: "hub" });
-  const [selectedEnvelopeId, setSelectedEnvelopeId] = useState<string | null>(null);
+  const [lane, setLane] = useState<Lane>("all");
+  const [scope, setScope] = useState<Scope>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [connectTab, setConnectTab] = useState<ConnectTab>("acp");
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [registryOpen, setRegistryOpen] = useState(false);
   const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
-  const [governance, setGovernance] = useState<GovernanceState>("idle");
   const [focusSignal, setFocusSignal] = useState(0);
   const [origin, setOrigin] = useState("");
-  const freshTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [now, setNow] = useState(() => Date.now());
+  const [sending, setSending] = useState<"approve" | "deny" | null>(null);
+  const [askError, setAskError] = useState<string | null>(null);
+  const [settled, setSettled] = useState<{ edgeId: string; approved: boolean; at: number } | null>(null);
+  const flow = useRef<MeshFlowHandle>(null);
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
 
   useEffect(() => setOrigin(window.location.origin), []);
-  // Lets an agent read and operate the studio's ui-sdk controls (protocol filter, connect tabs,
-  // peer registry) through `snapshot` / `act` / `query`, and over WebMCP where the browser has it.
+  // Lets an agent read and operate the page's ui-sdk controls (protocol lanes, connect tabs, peer
+  // rows) through `snapshot` / `act` / `query`, and over WebMCP where the browser has it.
   useEffect(() => mountAgentBridge(), []);
   useEffect(() => {
-    const timers = freshTimers.current;
+    const t = setInterval(() => setNow(Date.now()), 15_000);
+    const pending = timers.current;
     return () => {
-      for (const t of timers) clearTimeout(t);
+      clearInterval(t);
+      for (const x of pending) clearTimeout(x);
     };
   }, []);
 
-  const enqueue = useCallback((envelopes: readonly ProtocolEnvelope[], replay = false) => {
-    const stamp = Date.now();
-    setPulses((cur) =>
-      [
-        ...cur,
-        ...envelopes.map((envelope, i) => ({
-          key: `${envelope.envelopeId}:${replay ? `replay-${stamp}` : "live"}:${i}`,
-          envelope,
-        })),
-      ].slice(-MAX_PULSES),
-    );
-    if (!replay) {
+  const later = useCallback((fn: () => void, ms: number) => {
+    const t = setTimeout(() => {
+      timers.current.delete(t);
+      fn();
+    }, ms);
+    timers.current.add(t);
+  }, []);
+
+  // New envelopes travel the mesh in arrival order, a beat apart, and flash in the column.
+  const onNewEnvelopes = useCallback(
+    (envelopes: readonly ProtocolEnvelope[]) => {
+      envelopes.forEach((e, i) => later(() => flow.current?.play(e), i * 280));
       const ids = envelopes.map((e) => e.envelopeId);
       setFreshIds((cur) => new Set([...cur, ...ids]));
-      const timer = setTimeout(() => {
-        freshTimers.current.delete(timer);
-        setFreshIds((cur) => {
-          const next = new Set(cur);
-          for (const id of ids) next.delete(id);
-          return next;
-        });
-      }, FRESH_MS);
-      freshTimers.current.add(timer);
-    }
-  }, []);
-
-  const mesh = useMesh(enqueue);
-  const graph = useMemo(() => buildGraph(mesh.topology, mesh.peers), [mesh.topology, mesh.peers]);
-  const peerTools = useMemo(() => mesh.peers.map((p) => p.generatedToolName), [mesh.peers]);
-  const healthSpec = useMemo(
-    () => buildMeshHealthSpec(mesh.topology, mesh.peers, mesh.envelopes, mesh.storageBackend),
-    [mesh.topology, mesh.peers, mesh.envelopes, mesh.storageBackend],
+      setNow(Date.now());
+      later(() => setFreshIds((cur) => new Set([...cur].filter((id) => !ids.includes(id)))), FRESH_MS);
+    },
+    [later],
   );
 
+  const mesh = useMesh(onNewEnvelopes);
+  const model = useMemo(() => buildMesh(mesh.topology, mesh.peers), [mesh.topology, mesh.peers]);
+  const peerTools = useMemo(() => mesh.peers.map((p) => p.generatedToolName), [mesh.peers]);
+  const { refresh } = mesh;
+  const hub = useHub({ initialSessionId, peerTools, onTurnSettled: () => void refresh() });
+
+  const recent = useMemo(() => mesh.envelopes.filter((e) => now - Date.parse(e.timestamp) <= WINDOW_MS), [mesh.envelopes, now]);
+  const traffic = useMemo(() => edgeTraffic(model, recent), [model, recent]);
   const counts = useMemo(() => {
     const map = new Map<ProtocolKind, number>();
-    for (const e of mesh.envelopes) map.set(e.protocol, (map.get(e.protocol) ?? 0) + 1);
+    for (const e of recent) map.set(e.protocol, (map.get(e.protocol) ?? 0) + 1);
     return map;
-  }, [mesh.envelopes]);
+  }, [recent]);
 
-  const selectedEnvelope =
-    mesh.envelopes.find((e) => e.envelopeId === selectedEnvelopeId) ?? mesh.envelopes[0];
+  // ---------- holds at the boundary ----------
+  const held = useMemo(() => heldEnvelopes(mesh.envelopes), [mesh.envelopes]);
+  const heldIds = useMemo(() => new Set(held.map((e) => e.envelopeId)), [held]);
+  const edgeOfEnvelope = useCallback(
+    (e: ProtocolEnvelope) => routeEnvelope(model, e).find((s) => model.edges.find((x) => x.id === s.edgeId)?.external)?.edgeId ?? null,
+    [model],
+  );
+  const pending = hub.pendingApproval;
+  const pendingEdge = useMemo(() => {
+    if (!pending) return null;
+    return askedEdge(model, pending.call) ?? (held[0] ? edgeOfEnvelope(held[0]) : null) ?? model.edges.find((e) => e.external)?.id ?? null;
+  }, [pending, model, held, edgeOfEnvelope]);
+  const heldEdges = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of held) {
+      const id = edgeOfEnvelope(e);
+      if (id) set.add(id);
+    }
+    if (pendingEdge) set.add(pendingEdge);
+    return set;
+  }, [held, edgeOfEnvelope, pendingEdge]);
+  const liveHeld = pendingEdge ? held.find((e) => edgeOfEnvelope(e) === pendingEdge) : undefined;
 
-  const gateState: GateState =
-    governance === "held" || mesh.envelopes.some((e) => e.status === "awaiting_approval") ? "held" : governance;
+  // A decided ask shows its outcome on the strand for a moment, then leaves.
+  const lastPending = useRef<{ id: string; edgeId: string } | null>(null);
+  useEffect(() => {
+    if (pending && pendingEdge) {
+      lastPending.current = { id: pending.interactionId, edgeId: pendingEdge };
+      return;
+    }
+    const prev = lastPending.current;
+    const latest = hub.latestApproval;
+    if (!prev || !latest || latest.interactionId !== prev.id || latest.status !== "settled") return;
+    lastPending.current = null;
+    setSettled({ edgeId: prev.edgeId, approved: latest.outcome === "accepted", at: Date.now() });
+    later(() => setSettled(null), SETTLED_MS);
+  }, [pending, pendingEdge, hub.latestApproval, later]);
+  useEffect(() => {
+    setSending(null);
+    setAskError(null);
+  }, [pending?.interactionId]);
 
-  const onPulseDone = useCallback((key: string) => {
-    setPulses((cur) => cur.filter((p) => p.key !== key));
+  const askInput = inputOf(pending?.call);
+  const askMessage = typeof askInput.message === "string" ? askInput.message : null;
+  const askWhy = typeof askInput.justification === "string" ? askInput.justification : null;
+
+  const ask: AskView | null = useMemo(() => {
+    const peerOf = (edgeId: string) => model.byId.get(edgeId.split(">")[1] ?? "");
+    if (pending && pendingEdge) {
+      const peer = peerOf(pendingEdge);
+      if (!peer) return null;
+      const heldAt = liveHeld ? Date.parse(liveHeld.timestamp) : null;
+      const verdictEnvelope = mesh.envelopes.find(
+        (e) => e.target === "verifier" && e.payloadPreview?.verdict !== undefined && (heldAt === null || Date.parse(e.timestamp) <= heldAt),
+      );
+      const v = verdictEnvelope?.payloadPreview;
+      return {
+        kind: "live",
+        edgeId: pendingEdge,
+        peer,
+        title: pending.request.title ?? "Approve external delegation",
+        why: askWhy ?? (pending.request.title ? (pending.request.prompt.split("\n")[0] ?? null) : null),
+        message: askMessage,
+        verdict: v ? { verdict: String(v.verdict), risk: typeof v.riskScore === "number" ? v.riskScore : null } : null,
+        heldSince: heldAt,
+        sent: pending.answer !== undefined,
+        sending,
+        error: askError,
+      };
+    }
+    if (settled) {
+      const peer = peerOf(settled.edgeId);
+      return peer ? { kind: "settled", edgeId: settled.edgeId, peer, approved: settled.approved, at: settled.at } : null;
+    }
+    const first = held[0];
+    const edgeId = first ? edgeOfEnvelope(first) : null;
+    const peer = edgeId ? peerOf(edgeId) : undefined;
+    return first && edgeId && peer ? { kind: "parked", edgeId, peer, sample: first.isSample === true } : null;
+  }, [pending, pendingEdge, model, liveHeld, mesh.envelopes, askWhy, askMessage, sending, askError, settled, held, edgeOfEnvelope]);
+
+  const answer = useCallback(
+    async (kind: "approve" | "deny") => {
+      if (!pending || sending) return;
+      const options = pending.request.options ?? [];
+      const option =
+        kind === "approve"
+          ? (options.find((o) => o.id === "approve" || o.style === "primary")?.id ?? APPROVE_OPTION_ID)
+          : (options.find((o) => o.id === "deny" || o.style === "danger")?.id ?? DENY_OPTION_ID);
+      setSending(kind);
+      setAskError(null);
+      try {
+        await hub.respond([{ interactionId: pending.interactionId, optionId: option }]);
+        track("approval_decided", { decision: kind, tool: pending.call?.name ?? null });
+      } catch (err) {
+        setAskError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSending(null);
+      }
+    },
+    [pending, sending, hub],
+  );
+
+  const reviewHold = useCallback(() => {
+    const target = document.querySelector<HTMLElement>('[data-answer="approve"]') ?? document.querySelector<HTMLElement>(".ask");
+    scrollIntoView(document.querySelector(".mesh"));
+    target?.focus({ preventScroll: true });
   }, []);
 
-  const focusChat = useCallback(() => {
-    scrollToId("hub-chat");
+  // ---------- focus: lane, scope, selection ----------
+  const selected = selectedId ? mesh.envelopes.find((e) => e.envelopeId === selectedId) : undefined;
+  const lit = useMemo<ReadonlySet<string> | null>(() => {
+    if (selected) return new Set(routeEnvelope(model, selected).map((s) => s.edgeId));
+    if (lane === "all" && !scope) return null;
+    return new Set(
+      model.edges
+        .filter((e) => lane === "all" || e.protocol === lane)
+        .filter((e) => !scope || (scope.kind === "edge" ? e.id === scope.id : e.from === scope.id || e.to === scope.id))
+        .map((e) => e.id),
+    );
+  }, [selected, lane, scope, model]);
+
+  const visible = useMemo(
+    () =>
+      mesh.envelopes.filter((e) => (lane === "all" || e.protocol === lane) && (!scope || touches(model, e, scope))),
+    [mesh.envelopes, lane, scope, model],
+  );
+
+  const chooseLane = useCallback((next: Lane) => {
+    setLane(next);
+    setSelectedId(null);
+    track("protocol_filter_changed", { protocol: next });
+  }, []);
+  const chooseScope = useCallback((next: Scope) => {
+    setScope(next);
+    setSelectedId(null);
+  }, []);
+
+  const moveSelection = useCallback(
+    (dir: 1 | -1) => {
+      if (visible.length === 0) return;
+      const i = visible.findIndex((e) => e.envelopeId === selectedId);
+      const next = visible[Math.max(0, Math.min(visible.length - 1, i < 0 ? 0 : i + dir))]!;
+      setSelectedId(next.envelopeId);
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-id="${CSS.escape(next.envelopeId)}"]`)?.focus({ preventScroll: true }));
+    },
+    [visible, selectedId],
+  );
+
+  const readMessage = useCallback(() => {
+    if (!liveHeld) return;
+    setLane("all");
+    setScope(null);
+    setSelectedId(liveHeld.envelopeId);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-id="${CSS.escape(liveHeld.envelopeId)}"]`)?.focus());
+  }, [liveHeld]);
+
+  const askHub = useCallback(() => {
+    scrollIntoView(document.getElementById("hub-desk"));
     setFocusSignal((n) => n + 1);
   }, []);
+  const runGoverned = useCallback(() => {
+    void hub.send(GOVERNED_PROMPT, "preset");
+    scrollIntoView(document.getElementById("hub-desk"));
+  }, [hub]);
 
-  const showConnect = useCallback((tab: ConnectTab) => {
-    setConnectTab(tab);
-    scrollToId("connect-deck");
+  const openConnect = useCallback((tab?: ConnectTab) => {
+    if (tab) setConnectTab(tab);
+    setDrawerOpen(true);
   }, []);
 
-  const { peers, registerPeer, refresh } = mesh;
+  const { peers, registerPeer } = mesh;
   const inspectPeer = useCallback(
     (slug: string) => {
-      setRegistryOpen(true);
-      requestAnimationFrame(() => scrollToId("peer-registry"));
-      if (peers.some((p) => p.slug === slug)) {
-        setExpandedSlug(slug);
-        return;
-      }
+      setExpandedSlug(slug);
+      requestAnimationFrame(() => scrollIntoView(document.getElementById(`peer-${slug}`) ?? document.getElementById("hub-desk")));
+      if (peers.some((p) => p.slug === slug)) return;
       const preset = PRESETS.find((p) => p.slug === slug);
-      if (preset) {
-        void registerPeer({ url: preset.path, slug: preset.slug, name: preset.name }).then((result) => {
-          if (result.ok) setExpandedSlug(preset.slug);
-        });
-      }
+      if (preset) void registerPeer({ url: preset.path, slug: preset.slug, name: preset.name });
     },
     [peers, registerPeer],
   );
 
-  const inspectEnvelope = useCallback((envelopeId: string) => {
-    setSelectedEnvelopeId(envelopeId);
-    scrollToId("envelope-inspector");
+  const replay = useCallback((e: ProtocolEnvelope) => {
+    flow.current?.play({ ...e, status: e.status === "awaiting_approval" ? "ok" : e.status });
+    track("envelope_replayed", { protocol: e.protocol });
   }, []);
 
-  const replayEdge = useCallback(
-    (edgeId: string) => {
-      const edge = graph.edges.find((e) => e.id === edgeId);
-      if (!edge) return;
-      const latest = envelopesOnEdge(graph, edgeId, mesh.envelopes)[0];
-      // No traffic on this trace yet: animate a stand-in hop between its two ends.
-      const envelope: ProtocolEnvelope = latest ?? {
-        envelopeId: `replay:${edgeId}`,
-        timestamp: new Date().toISOString(),
-        protocol: edge.protocol,
-        source: edge.from,
-        target: edge.to,
-        method: "replay",
-        principalId: "",
-        forwardedPrincipal: false,
-        latencyMs: 0,
-        status: "ok",
-        summary: "",
-      };
-      enqueue([envelope], true);
-      track("hop_replayed", { protocol: edge.protocol, from: "schematic" });
-    },
-    [graph, mesh.envelopes, enqueue],
+  // ---------- keyboard ----------
+  const keys = useRef({ chooseLane, moveSelection, answer, pending, selectedId, scope, drawerOpen });
+  keys.current = { chooseLane, moveSelection, answer, pending, selectedId, scope, drawerOpen };
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const k = keys.current;
+      if (ev.metaKey || ev.ctrlKey || ev.altKey || k.drawerOpen || isTyping(ev.target)) return;
+      const key = ev.key;
+      if (/^[1-5]$/.test(key)) {
+        ev.preventDefault();
+        k.chooseLane(LANES[Number(key) - 1]!);
+        return;
+      }
+      const inLanes = (ev.target as HTMLElement | null)?.closest?.(".lanes");
+      if ((key === "j" || key === "ArrowDown") && !inLanes) {
+        ev.preventDefault();
+        k.moveSelection(1);
+      } else if ((key === "k" || key === "ArrowUp") && !inLanes) {
+        ev.preventDefault();
+        k.moveSelection(-1);
+      } else if ((key === "y" || key === "Y") && k.pending) {
+        ev.preventDefault();
+        void k.answer("approve");
+      } else if ((key === "n" || key === "N") && k.pending) {
+        ev.preventDefault();
+        void k.answer("deny");
+      } else if (key === "Escape") {
+        if (k.selectedId) setSelectedId(null);
+        else if (k.scope) setScope(null);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  // ---------- copy ----------
+  const peerCount = mesh.peers.length;
+  const clientCount = model.clients.length;
+  const scopeNode = scope?.kind === "node" ? model.byId.get(scope.id) : undefined;
+  const scopeLine: ReactNode = scope ? (
+    <>
+      <span>
+        Envelopes{" "}
+        {scopeNode ? (
+          <>
+            through <b>{scopeNode.label}</b>
+          </>
+        ) : (
+          <>
+            on <b>{scope.id.replace(">", " → ")}</b>
+          </>
+        )}
+      </span>
+      <button type="button" className="linkbtn" onClick={() => chooseScope(null)}>
+        Show all
+      </button>
+      <kbd aria-hidden>Esc</kbd>
+      {scopeNode?.kind === "client" && isConnectTab(scopeNode.protocols[0] ?? null) ? (
+        <button type="button" className="linkbtn push" onClick={() => openConnect(scopeNode.protocols[0] as ConnectTab)}>
+          Connect one
+        </button>
+      ) : scopeNode?.kind === "hub" ? (
+        <button type="button" className="linkbtn push" onClick={askHub}>
+          Ask the hub
+        </button>
+      ) : scopeNode?.peer ? (
+        <button type="button" className="linkbtn push" onClick={() => inspectPeer(scopeNode.id)}>
+          Agent Card
+        </button>
+      ) : null}
+    </>
+  ) : mesh.envelopesPaused ? (
+    <>
+      <span>
+        <b>Paused.</b> {mesh.heldEnvelopeCount === 1 ? "1 new hop" : `${mesh.heldEnvelopeCount} new hops`} waiting.
+      </span>
+      <button type="button" className="linkbtn push" onClick={() => mesh.setEnvelopesPaused(false)}>
+        Resume
+      </button>
+    </>
+  ) : (
+    <>
+      <span>
+        {pending ? (
+          <>
+            <b>1 hand-off</b> is waiting at the trust boundary.
+          </>
+        ) : (
+          "Every hop the hub recorded, newest first."
+        )}
+      </span>
+      <button type="button" className="linkbtn push" onClick={() => mesh.setEnvelopesPaused(true)}>
+        Pause
+      </button>
+    </>
   );
 
-  const changeFilter = useCallback((protocol: ProtocolKind | null) => {
-    setProtocolFilter(protocol);
-    track("protocol_filter_changed", { protocol: protocol ?? "all" });
-  }, []);
+  const empty =
+    mesh.connection === "connecting" ? (
+      "Loading envelopes from the hub."
+    ) : mesh.connection === "offline" ? (
+      <>
+        The hub&apos;s envelope route is not answering. Start the app with <code>pnpm dev</code> so withEve mounts{" "}
+        <code>{BRIDGE_ROUTES.hubMeshEnvelopes}</code>.
+      </>
+    ) : lane !== "all" ? (
+      `No ${protocolMeta(lane).label} envelopes here yet. They appear as the hub records each hop.`
+    ) : (
+      "No envelopes on this part of the mesh yet. They appear as the hub records each hop."
+    );
 
-  const emptyHint =
-    mesh.connection === "offline"
-      ? "Waiting for the hub's envelope route."
-      : "Send a quick prompt to the hub and watch hops land here.";
+  const live: HeldDetail | null = liveHeld ? { envelopeId: liveHeld.envelopeId, why: askWhy, message: askMessage } : null;
 
   return (
-    <main className="studio-stage min-h-dvh">
-      <div className="mx-auto flex max-w-[1440px] flex-col gap-3 p-4 max-[480px]:p-3">
-        <Header
-          connection={mesh.connection}
-          paused={mesh.envelopesPaused}
-          lastError={mesh.lastError}
-          lastSyncedAt={mesh.lastSyncedAt}
-          storageBackend={mesh.storageBackend}
-          peerCount={mesh.peers.length}
-          envelopeCount={mesh.envelopes.length}
-          onRefresh={() => void refresh()}
-          onConnect={() => setDrawerOpen(true)}
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <ProtocolFilter value={protocolFilter} onChange={changeFilter} total={mesh.envelopes.length} counts={counts} />
-          <button
-            type="button"
-            aria-pressed={mesh.envelopesPaused}
-            onClick={() => mesh.setEnvelopesPaused(!mesh.envelopesPaused)}
-            className={cn(studioButton, "max-[480px]:w-full", mesh.envelopesPaused && "border-warn text-warn")}
-          >
-            {mesh.envelopesPaused ? <Play /> : <Pause />}
-            {mesh.envelopesPaused
-              ? `Resume stream${mesh.heldEnvelopeCount > 0 ? ` (${mesh.heldEnvelopeCount} held)` : ""}`
-              : "Pause stream"}
+    <div className="app">
+      <header className="bar">
+        <h1>
+          Protocol mesh{" "}
+          <span>
+            across {clientCount} {clientCount === 1 ? "client" : "clients"} and {peerCount} {peerCount === 1 ? "peer" : "peers"}
+          </span>
+        </h1>
+        <Tabs className="lanes-wrap" value={lane} onValueChange={(v) => chooseLane(isProtocol(v) ? v : "all")}>
+          <TabsList aria-label="Filter by protocol" className="lanes">
+            <TabsIndicator className="lane-bar" />
+            {LANES.map((l, i) => (
+              <TabsTab key={l} value={l} className="lane" title={`Press ${i + 1}`} aria-keyshortcuts={String(i + 1)}>
+                <Swatch protocol={l} />
+                {l === "all" ? "All" : protocolMeta(l).label}
+                <span className="n">{l === "all" ? recent.length : (counts.get(l) ?? 0)}</span>
+              </TabsTab>
+            ))}
+          </TabsList>
+        </Tabs>
+        <p className="store">
+          {mesh.connection === "offline" ? (
+            <span title={mesh.lastError ?? undefined}>
+              <b>Hub offline</b> ·{" "}
+              <button type="button" className="linkbtn" onClick={() => void refresh()}>
+                Retry
+              </button>
+            </span>
+          ) : (
+            <span title={mesh.lastError ?? undefined}>
+              <b>{mesh.storageBackend === "vercel-blob" ? "Vercel Blob" : mesh.storageBackend === "local" ? "Local store" : "Connecting"}</b>
+              {mesh.lastSyncedAt ? ` · updated ${clockTime(new Date(mesh.lastSyncedAt).toISOString())}` : ""}
+              {mesh.connection === "degraded" ? " · degraded" : ""}
+            </span>
+          )}
+          <button type="button" className="linkbtn" onClick={() => openConnect()}>
+            Connect a client
           </button>
-        </div>
+        </p>
+      </header>
 
-        <figure className="m-0 min-w-0 overflow-hidden rounded-lg border border-line-strong bg-panel shadow-panel" aria-labelledby="schematic-title">
-          <figcaption id="schematic-title" className="sr-only">
-            Schematic of the hub, its workspace agents, the clients that reach it and any partner peers outside the
-            trust zone.
-          </figcaption>
-          {mesh.connection === "offline" ? <OfflineNotice error={mesh.lastError} onRetry={() => void refresh()} /> : null}
-          <TopologyGraph
-            graph={graph}
-            pulses={pulses}
-            onPulseDone={onPulseDone}
-            protocolFilter={protocolFilter}
-            selection={selection}
-            onSelect={setSelection}
-            gateState={gateState}
-            onGate={focusGovernanceApproval}
-          />
-          <SelectionStrip
-            graph={graph}
-            selection={selection}
-            envelopes={mesh.envelopes}
-            origin={origin}
-            gateState={gateState}
-            onClear={() => setSelection(null)}
-            onConnect={showConnect}
-            onFocusChat={focusChat}
-            onInspectPeer={inspectPeer}
-            onInspectEnvelope={inspectEnvelope}
-            onReplayEdge={replayEdge}
-            onReviewApproval={focusGovernanceApproval}
-          />
-        </figure>
-
-        <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)]">
-          <div className="flex min-w-0 flex-col gap-3">
-            <Panel
-              title="Envelopes"
-              titleId="envelopes-title"
-              aside={`${protocolFilter ? protocolMeta(protocolFilter).label : "all lanes"}, newest first`}
-            >
-              <EnvelopeTable
-                envelopes={mesh.envelopes}
-                filter={protocolFilter}
-                selectedId={selectedEnvelope?.envelopeId ?? null}
-                onSelect={setSelectedEnvelopeId}
-                freshIds={freshIds}
-                emptyHint={emptyHint}
-              />
-            </Panel>
-
-            <Panel
-              id="envelope-inspector"
-              title="Envelope inspector"
-              titleId="inspector-title"
-              aside={selectedEnvelope?.envelopeId}
-              className="scroll-mt-4"
-              bodyClassName="px-3 py-2.5"
-            >
-              <EnvelopeInspector
-                envelope={selectedEnvelope}
-                onReplay={(e) => enqueue([e], true)}
-                onReviewApproval={focusGovernanceApproval}
-              />
-            </Panel>
-
-            <Panel
-              id="connect-deck"
-              title="Connect a client"
-              titleId="connect-title"
-              aside="same hub, three front doors"
-              className="scroll-mt-4"
-              bodyClassName="px-3 py-2.5"
-            >
-              <ConnectDeck
-                tab={connectTab}
-                origin={origin}
-                onTab={setConnectTab}
-                onOpenDrawer={() => setDrawerOpen(true)}
-              />
-            </Panel>
-
-            <div id="peer-registry" className="scroll-mt-4">
-              <PeerRegistry
-                open={registryOpen}
-                onOpenChange={setRegistryOpen}
-                peers={mesh.peers}
-                presets={PRESETS}
-                expandedSlug={expandedSlug}
-                onExpand={setExpandedSlug}
-                registerPeer={mesh.registerPeer}
-                removePeer={mesh.removePeer}
-              />
-            </div>
+      <main className="stage">
+        <MeshFlow
+          ref={flow}
+          model={model}
+          traffic={traffic}
+          heldEdges={heldEdges}
+          lit={lit}
+          scope={scope}
+          ask={ask}
+          onScope={chooseScope}
+          onAnswer={(kind) => void answer(kind)}
+          onReadMessage={readMessage}
+          onRunGoverned={runGoverned}
+        />
+        <aside className="log" aria-labelledby="log-title">
+          <div className="log-head">
+            <h2 id="log-title">
+              Envelopes <span>{recent.length} in 15 min</span>
+              <span className="keys" aria-hidden>
+                <kbd>J</kbd>
+                <kbd>K</kbd>
+              </span>
+            </h2>
+            <div className="scope">{scopeLine}</div>
           </div>
+          <EnvelopeLog
+            envelopes={visible}
+            allEnvelopes={mesh.envelopes}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            heldIds={heldIds}
+            live={live}
+            freshIds={freshIds}
+            empty={empty}
+            now={now}
+            onReplay={replay}
+            onReviewHold={reviewHold}
+          />
+        </aside>
+      </main>
 
-          <div className="flex min-w-0 flex-col gap-3">
-            <HubChat
-              key={initialSessionId ?? "new"}
-              initialSessionId={initialSessionId}
-              focusSignal={focusSignal}
-              peerTools={peerTools}
-              onTurnSettled={() => void refresh()}
-              onGovernanceChange={setGovernance}
-            />
-
-            <Panel title="Mesh governance" titleId="governance-health-title" aside="json-render, live" bodyClassName="p-3">
-              <GenUiRenderer spec={healthSpec} />
-            </Panel>
-          </div>
+      <section id="hub-desk" className="desk" aria-label="Hub and peers">
+        <div className="desk-col">
+          <h2>
+            Ask the hub. <span>It fans work out to the workspace agents, and anything that leaves waits at the boundary above.</span>
+          </h2>
+          <HubChat hub={hub} focusSignal={focusSignal} onReviewHold={reviewHold} />
         </div>
-      </div>
+        <div className="desk-col">
+          <h2>
+            Peers. <span>Every agent the hub can call, and the tool it calls it through.</span>
+          </h2>
+          <PeerRegistry
+            peers={mesh.peers}
+            presets={PRESETS}
+            expandedSlug={expandedSlug}
+            onExpand={setExpandedSlug}
+            registerPeer={mesh.registerPeer}
+            removePeer={mesh.removePeer}
+          />
+        </div>
+      </section>
 
       <ConnectDrawer
         open={drawerOpen}
@@ -332,160 +544,6 @@ export function Studio({ initialSessionId }: { readonly initialSessionId?: strin
         }}
         onClose={() => setDrawerOpen(false)}
       />
-    </main>
-  );
-}
-
-const CONNECTION_TONE: Record<MeshConnection, { label: string; tone: string }> = {
-  connecting: { label: "Connecting", tone: "text-ink-2" },
-  live: { label: "Mesh live", tone: "text-ok" },
-  degraded: { label: "Degraded", tone: "text-warn" },
-  offline: { label: "Hub offline", tone: "text-bad" },
-};
-
-function FinishToggle() {
-  const [finish, setFinish] = useState<Finish>("blueprint");
-  useEffect(() => {
-    // The <head> boot script already applied a saved finish; mirror it into state.
-    const stored = readStoredFinish();
-    if (stored && stored !== currentFinish()) applyFinish(stored, false);
-    setFinish(currentFinish());
-  }, []);
-
-  const choose = (next: Finish) => {
-    applyFinish(next);
-    setFinish(next);
-    track("finish_changed", { finish: next });
-  };
-
-  const options: readonly { id: Finish; label: string; icon: ReactNode }[] = [
-    { id: "blueprint", label: "Blueprint", icon: <LayoutGrid /> },
-    { id: "daylight", label: "Daylight", icon: <Sun /> },
-  ];
-  return (
-    <div
-      role="group"
-      aria-label="Finish"
-      className="inline-flex gap-0.5 rounded-lg border border-line-strong bg-deck p-0.5 max-[480px]:w-full"
-    >
-      {options.map((o) => (
-        <button
-          key={o.id}
-          type="button"
-          aria-pressed={finish === o.id}
-          onClick={() => choose(o.id)}
-          className="inline-flex min-h-[30px] cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-[13px] font-medium text-ink-2 transition-colors hover:text-ink aria-pressed:bg-raise aria-pressed:text-ink aria-pressed:shadow-[inset_0_0_0_1px_var(--line-2)] max-[480px]:flex-1 [&_svg]:size-3.5"
-        >
-          {o.icon}
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function Logo() {
-  return (
-    <svg viewBox="0 0 30 30" className="size-[30px] shrink-0" aria-hidden>
-      <rect x="1" y="1" width="28" height="28" rx="6" fill="var(--panel)" stroke="var(--line-2)" />
-      <path d="M8 8l5 5M8 22l5-5M22 8l-5 5M22 22l-5-5" stroke="var(--ink-3)" strokeWidth="1.2" />
-      <circle cx="15" cy="15" r="3.4" fill="var(--ink)" />
-      <circle cx="7.5" cy="7.5" r="2" fill="var(--acp)" />
-      <circle cx="7.5" cy="22.5" r="2" fill="var(--mcp)" />
-      <circle cx="22.5" cy="7.5" r="2" fill="var(--a2a)" />
-      <circle cx="22.5" cy="22.5" r="2" fill="var(--remote)" />
-    </svg>
-  );
-}
-
-function Header({
-  connection,
-  paused,
-  lastError,
-  lastSyncedAt,
-  storageBackend,
-  peerCount,
-  envelopeCount,
-  onRefresh,
-  onConnect,
-}: {
-  readonly connection: MeshConnection;
-  readonly paused: boolean;
-  readonly lastError: string | null;
-  readonly lastSyncedAt: number | null;
-  readonly storageBackend: string | null;
-  readonly peerCount: number;
-  readonly envelopeCount: number;
-  readonly onRefresh: () => void;
-  readonly onConnect: () => void;
-}) {
-  const tone = paused && connection === "live" ? { label: "Stream paused", tone: "text-warn" } : CONNECTION_TONE[connection];
-  const [spinning, setSpinning] = useState(false);
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => tick((n) => n + 1), 5000);
-    return () => clearInterval(t);
-  }, []);
-
-  return (
-    <header className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
-      <div className="flex min-w-0 flex-[1_1_260px] items-center gap-2.5">
-        <Logo />
-        <div className="min-w-0">
-          <h1 className="text-[19px] leading-tight font-semibold tracking-[-0.01em]">Protocol Mesh Studio</h1>
-          <div aria-live="polite" className="mt-0.5 flex flex-wrap gap-x-3 gap-y-1 text-[12.5px] text-ink-2">
-            <span className={cn("inline-flex items-center gap-1.5", tone.tone)} title={lastError ?? undefined}>
-              <span className="size-[7px] rounded-full bg-current" />
-              {tone.label}
-            </span>
-            <span>
-              {peerCount} {peerCount === 1 ? "peer" : "peers"}, {envelopeCount} {envelopeCount === 1 ? "envelope" : "envelopes"}
-            </span>
-            {storageBackend ? (
-              <span title="Where the hub persists peers and envelopes">
-                {storageBackend === "vercel-blob" ? "Vercel Blob store" : "Local store"}
-              </span>
-            ) : null}
-            {lastSyncedAt ? (
-              <span className="text-ink-3">synced {relativeTime(new Date(lastSyncedAt).toISOString(), Date.now())}</span>
-            ) : null}
-          </div>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2 max-[480px]:w-full">
-        <FinishToggle />
-        <IconButton
-          label="Refresh mesh"
-          onClick={() => {
-            setSpinning(true);
-            onRefresh();
-            setTimeout(() => setSpinning(false), 700);
-          }}
-        >
-          <RefreshCw className={cn("size-3.5", spinning && "animate-spin")} />
-        </IconButton>
-        <Button type="button" onClick={onConnect} className="h-8 rounded-[7px] text-[13px]">
-          <Plug /> Connect clients
-        </Button>
-      </div>
-    </header>
-  );
-}
-
-function OfflineNotice({ error, onRetry }: { readonly error: string | null; readonly onRetry: () => void }) {
-  return (
-    <div role="status" className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-[13px]">
-      <p className="min-w-0 flex-1 text-ink-2">
-        <span className="font-semibold text-bad">The hub&apos;s mesh routes are not answering.</span> Start the app with{" "}
-        <code className="font-mono text-[12px] text-ink">pnpm dev</code> so withEve mounts{" "}
-        <code className="font-mono text-[12px]">{BRIDGE_ROUTES.hubMeshTopology}</code>. Showing the expected workspace
-        shape meanwhile.
-        {error ? <span className="block truncate font-mono text-[12px] text-bad">{error}</span> : null}
-      </p>
-      <button type="button" onClick={onRetry} className={cn(studioButton, "min-h-7 px-2.5 text-[12.5px]")}>
-        <RefreshCw /> Retry now
-      </button>
     </div>
   );
 }

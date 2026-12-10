@@ -4,8 +4,8 @@ import type { ClientSessionState } from "eve/client";
 import { activeTurn, openInteractions } from "eve/events";
 import { useEveAgent, type EveMessage, type EveMessagePart, type EveToolPart, type Interaction } from "eve/react";
 import { track } from "@vercel/analytics";
-import { Bot, CircleStop, LoaderCircle, Network, Paperclip, RotateCcw, SendHorizontal, User } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { LoaderCircle, Network, Paperclip } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { StickToBottomContext } from "use-stick-to-bottom";
 
 import {
@@ -13,7 +13,7 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import { Message, MessageAvatar, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import { MessageResponse } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { Task, TaskContent, TaskItem, TaskTrigger } from "@/components/ai-elements/task";
@@ -26,20 +26,10 @@ import {
   ToolInput,
   ToolOutput,
 } from "@/components/ai-elements/tool";
-import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
 
 import { extractJsonRenderSpecs } from "../_lib/gen-ui";
-import {
-  ApprovalCard,
-  ApprovalPointer,
-  GovernanceApproval,
-  governanceStateOf,
-  type GovernanceState,
-} from "./approval-card";
+import { ApprovalCard } from "./approval-card";
 import { GenUiRenderer } from "./gen-ui-renderer";
-import { Panel } from "./ui";
 
 export const CHAT_PRESETS: readonly { id: string; label: string; prompt: string; hint: string }[] = [
   {
@@ -91,31 +81,29 @@ function approvalsIn(messages: readonly EveMessage[]): Interaction[] {
   return found;
 }
 
+export type HubAnswer = { interactionId: string; optionId?: string; text?: string };
+export type Respond = (answers: readonly HubAnswer[]) => Promise<unknown>;
+
 /**
- * Hub coordinator chat plus the cross-boundary governance card. Streams the hub over `useEveAgent`,
- * renders replies through Streamdown with AI Elements, groups same-step A2A calls as one parallel
- * federation task, and routes `ctx.ask` approvals to the governance card below the chat.
+ * The hub session, lifted above the page so the mesh can show (and answer) a held ctx.ask while
+ * the chat streams below it. Streams over `useEveAgent`; `respond` answers interactions.
  */
-export function HubChat({
+export function useHub({
   initialSessionId,
-  focusSignal,
   peerTools,
   onTurnSettled,
-  onGovernanceChange,
 }: {
   readonly initialSessionId?: string;
-  readonly focusSignal: number;
   readonly peerTools: readonly string[];
   readonly onTurnSettled: () => void;
-  readonly onGovernanceChange: (state: GovernanceState) => void;
 }) {
-  const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
   const conversation = useRef<StickToBottomContext>(null);
   const peerToolsRef = useRef(peerTools);
+  const settledRef = useRef(onTurnSettled);
   useEffect(() => {
     peerToolsRef.current = peerTools;
+    settledRef.current = onTurnSettled;
   });
 
   const initialSession = useMemo<ClientSessionState | undefined>(
@@ -128,7 +116,7 @@ export function HubChat({
     initialSession,
     resume: initialSession !== undefined,
     onSessionChange: (session) => setSessionParam(session?.sessionId),
-    onFinish: () => onTurnSettled(),
+    onFinish: () => settledRef.current(),
     // Tell the hub what the studio can see this turn; not persisted to history.
     prepareSend: (payload) => ({
       ...payload,
@@ -140,8 +128,6 @@ export function HubChat({
   });
 
   const resuming = agent.status === "resuming";
-  const busy = agent.status === "busy";
-  const turn = activeTurn(agent.view);
 
   const send = useCallback(
     async (text: string, source: "composer" | "preset" = "composer") => {
@@ -160,15 +146,7 @@ export function HubChat({
     [agent, resuming],
   );
 
-  // Schematic and strip "Message hub" focuses the composer.
-  useEffect(() => {
-    if (focusSignal > 0) input.current?.focus();
-  }, [focusSignal]);
-
-  const respond = useCallback(
-    (answers: readonly { interactionId: string; optionId?: string; text?: string }[]) => agent.respond([...answers]),
-    [agent],
-  );
+  const respond = useCallback<Respond>((answers) => agent.respond([...answers]), [agent]);
 
   // Every interaction rendered inline is tracked; anything left over (e.g. relayed from a child
   // agent) goes to the tray above the composer so a waiting turn can never strand.
@@ -181,189 +159,198 @@ export function HubChat({
   }
   const strayInteractions = openInteractions(agent.view).filter((i) => !renderedInteractionIds.has(i.interactionId));
   const strayApprovals = strayInteractions.filter((i) => i.request.kind === "approval") as unknown as Interaction[];
-  const strayOthers = strayInteractions.filter((i) => i.request.kind !== "approval");
+  const strayOthers = strayInteractions.filter((i) => i.request.kind !== "approval") as unknown as Interaction[];
 
   const approvals = [...approvalsIn(agent.messages), ...strayApprovals];
   const pendingApproval = approvals.find(isOpenApproval);
   const latestApproval = approvals.at(-1);
-  const governance = governanceStateOf(pendingApproval, latestApproval);
-  useEffect(() => onGovernanceChange(governance), [governance, onGovernanceChange]);
 
-  const governedPreset = CHAT_PRESETS.find((p) => p.id === "governed")!;
+  return {
+    agent,
+    conversation,
+    send,
+    respond,
+    resuming,
+    busy: agent.status === "busy",
+    sendError,
+    setSendError,
+    strayInteractions,
+    strayOthers,
+    pendingApproval,
+    latestApproval,
+  };
+}
+
+export type Hub = ReturnType<typeof useHub>;
+
+/**
+ * Hub coordinator chat. Renders replies through Streamdown with AI Elements and groups same-step
+ * A2A calls as one parallel federation task. An approval ctx.ask is decided on the mesh, where the
+ * hop is held; the transcript points there.
+ */
+export function HubChat({
+  hub,
+  focusSignal,
+  onReviewHold,
+}: {
+  readonly hub: Hub;
+  readonly focusSignal: number;
+  readonly onReviewHold: () => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const input = useRef<HTMLTextAreaElement>(null);
+  const { agent, resuming, busy, send } = hub;
+  const turn = activeTurn(agent.view);
+
+  // "Ask the hub" focuses the composer.
+  useEffect(() => {
+    if (focusSignal > 0) input.current?.focus({ preventScroll: true });
+  }, [focusSignal]);
 
   return (
-    <>
-      <Panel
-        id="hub-chat"
-        title="Hub coordinator"
-        titleId="hub-chat-title"
-        aside="/eve/hub/v1"
-        className="min-h-[420px] scroll-mt-4"
-        bodyClassName="flex flex-col"
-      >
-        <Conversation className="h-[390px] min-h-0 flex-none" contextRef={conversation}>
-          <ConversationContent className="gap-0 px-3 py-1" scrollClassName="scroll-quiet">
+    <div className="chat">
+      <ReviewContext.Provider value={onReviewHold}>
+        <Conversation className="chat-log" contextRef={hub.conversation}>
+          <ConversationContent className="gap-0 px-0 py-0" scrollClassName="scroll-quiet">
             {agent.messages.length === 0 ? (
               <EmptyChat resuming={resuming} />
             ) : (
               agent.messages.map((message) => (
-                <MessageView key={message.id} message={message} disabled={resuming} onRespond={respond} />
+                <MessageView key={message.id} message={message} disabled={resuming} onRespond={hub.respond} />
               ))
             )}
-            {busy && turn && !strayInteractions.length ? (
-              <p className="inline-flex items-center gap-2 py-2 pl-[30px] text-[12.5px] text-ink-3">
-                <LoaderCircle className="size-3 animate-spin" />
+            {busy && turn && !hub.strayInteractions.length ? (
+              <p className="chat-working">
                 <Shimmer as="span" duration={1.6}>
-                  hub is coordinating
+                  The hub is coordinating
                 </Shimmer>
               </p>
             ) : null}
           </ConversationContent>
           <ConversationScrollButton />
         </Conversation>
+      </ReviewContext.Provider>
 
-        {strayOthers.length > 0 ? (
-          <div className="scroll-quiet max-h-[45%] space-y-2 overflow-y-auto border-t border-warn p-3">
-            {strayOthers.map((interaction) => (
-              <ApprovalCard
-                key={interaction.interactionId}
-                interaction={interaction}
-                disabled={resuming}
-                onRespond={respond}
-              />
-            ))}
-          </div>
-        ) : null}
+      {hub.strayOthers.length > 0 ? (
+        <div className="chat-tray">
+          {hub.strayOthers.map((interaction) => (
+            <ApprovalCard key={interaction.interactionId} interaction={interaction} disabled={resuming} onRespond={hub.respond} />
+          ))}
+        </div>
+      ) : null}
 
-        <div role="group" aria-label="Quick prompts" className="grid min-w-0 grid-cols-1 gap-1 border-t border-line px-3 py-2">
-          {CHAT_PRESETS.map((preset) => (
+      <ul className="presets" aria-label="Quick prompts">
+        {CHAT_PRESETS.map((preset) => (
+          <li key={preset.id}>
             <button
-              key={preset.id}
               type="button"
               disabled={resuming}
               title={preset.prompt}
               onClick={() => void send(preset.prompt, "preset")}
-              className="flex w-full min-w-0 flex-wrap cursor-pointer items-baseline justify-between gap-x-2 gap-y-0.5 rounded-md border border-line bg-deck px-2.5 py-1.5 text-left text-[13px] text-ink transition-colors hover:border-ink-3 disabled:cursor-not-allowed disabled:opacity-50"
+              className="preset"
             >
-              <span className="min-w-0 flex-1 truncate">{preset.label}</span>
-              <small className="font-mono text-[11.5px] whitespace-nowrap text-ink-3">{preset.hint}</small>
+              <span>{preset.label}</span>
+              <small>{preset.hint}</small>
             </button>
-          ))}
-        </div>
+          </li>
+        ))}
+      </ul>
 
-        <div className="px-3 pb-3">
-          {agent.error || sendError ? (
-            <p role="alert" className="mb-2 rounded-md border border-bad px-2.5 py-1.5 text-[12.5px] text-bad">
-              {sendError ?? agent.error?.message}
-            </p>
-          ) : null}
-
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              const text = draft;
-              setDraft("");
-              void send(text);
-            }}
-            className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-1.5"
-          >
-            <Textarea
-              ref={input}
-              aria-label="Message the hub"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }
-              }}
-              rows={1}
-              disabled={resuming}
-              placeholder={resuming ? "Catching up on this session" : busy ? "Steer the running turn" : "Message the hub"}
-              className="max-h-36 min-h-[34px] resize-none rounded-[7px] border-line-strong bg-deck py-1.5 text-[13.5px] placeholder:text-ink-3"
-            />
-            <div className="flex gap-1.5">
-              {turn ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void agent.cancel()}
-                  className="h-[34px] rounded-[7px]"
-                >
-                  <CircleStop /> Stop
-                </Button>
-              ) : null}
-              <Button type="submit" disabled={resuming || draft.trim().length === 0} className="h-[34px] rounded-[7px]">
-                <SendHorizontal /> Send
-              </Button>
-            </div>
-          </form>
-          <div className="mt-1.5 flex items-center gap-2 font-mono text-[12px] text-ink-3">
-            <StatusDot status={agent.status} />
-            <span>{agent.status}</span>
-            {agent.session ? (
-              <span className="truncate" title={agent.session.sessionId}>
-                {agent.session.sessionId.slice(0, 14)}
-              </span>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => {
-                agent.newSession();
-                setSessionParam(undefined);
-                setSendError(null);
-                input.current?.focus();
-              }}
-              className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-ink-2 transition-colors hover:bg-raise hover:text-ink"
-            >
-              <RotateCcw className="size-3" /> New session
-            </button>
-          </div>
-        </div>
-      </Panel>
-
-      <GovernanceApproval
-        pending={pendingApproval}
-        latest={latestApproval}
-        disabled={resuming}
-        onRespond={respond}
-        onRunGoverned={() => void send(governedPreset.prompt, "preset")}
-      />
-    </>
-  );
-}
-
-function StatusDot({ status }: { readonly status: string }) {
-  const color = status === "idle" ? "bg-ok" : status === "busy" ? "bg-p-a2a" : "bg-warn";
-  return <span className={cn("size-[7px] rounded-full", color, status !== "idle" && "animate-pulse")} />;
-}
-
-function EmptyChat({ resuming }: { readonly resuming: boolean }) {
-  if (resuming) {
-    return (
-      <p className="flex items-center gap-2 py-8 text-[13px] text-ink-3">
-        <LoaderCircle className="size-3.5 animate-spin" /> Replaying the saved hub session
-      </p>
-    );
-  }
-  return (
-    <div className="grid grid-cols-[22px_minmax(0,1fr)] gap-2 py-2">
-      <span className="grid size-[22px] place-items-center rounded-md bg-raise text-ink-2">
-        <Bot className="size-3.5" />
-      </span>
-      <div>
-        <span className="text-[12px] font-semibold text-ink-3">hub</span>
-        <p className="mt-px max-w-[65ch] text-[13.5px]">
-          I coordinate this mesh. Ask for work and I fan it out to analyst and verifier over A2A, in parallel when I
-          can. Anything that leaves the workspace waits for your approval first. Start with a quick prompt below.
+      {agent.error || hub.sendError ? (
+        <p role="alert" className="chat-error">
+          {hub.sendError ?? agent.error?.message}
         </p>
-      </div>
+      ) : null}
+
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const text = draft;
+          setDraft("");
+          void send(text);
+        }}
+        className="composer"
+      >
+        <textarea
+          ref={input}
+          id="hub-composer"
+          aria-label="Message the hub"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
+          rows={1}
+          disabled={resuming}
+          placeholder={resuming ? "Catching up on this session" : busy ? "Steer the running turn" : "Message the hub"}
+        />
+        {turn ? (
+          <button type="button" className="btn outline" onClick={() => void agent.cancel()}>
+            Stop
+          </button>
+        ) : null}
+        <button type="submit" className="btn primary" disabled={resuming || draft.trim().length === 0}>
+          Send
+          <Arrow />
+        </button>
+      </form>
+      <p className="chat-foot">
+        <span>
+          {agent.status === "idle" ? "Idle" : agent.status === "busy" ? "Working" : agent.status === "resuming" ? "Resuming" : agent.status}
+        </span>
+        {agent.session ? (
+          <code title={agent.session.sessionId}>{agent.session.sessionId.slice(0, 14)}</code>
+        ) : null}
+        <button
+          type="button"
+          className="linkbtn"
+          onClick={() => {
+            agent.newSession();
+            setSessionParam(undefined);
+            hub.setSendError(null);
+            input.current?.focus();
+          }}
+        >
+          New session
+        </button>
+      </p>
     </div>
   );
 }
 
-type Respond = (answers: readonly { interactionId: string; optionId?: string; text?: string }[]) => Promise<unknown>;
+/** The chevron that grows a shaft on hover, as on every primary action. */
+export function Arrow() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden className="arrow">
+      <path className="shaft" d="M0 5h7" stroke="currentColor" strokeWidth="1.6" />
+      <path className="head" d="M1 1l4 4-4 4" stroke="currentColor" strokeWidth="1.6" fill="none" />
+    </svg>
+  );
+}
+
+const ReviewContext = createContext<() => void>(() => {});
+
+function EmptyChat({ resuming }: { readonly resuming: boolean }) {
+  if (resuming) {
+    return (
+      <p className="chat-empty">
+        <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> Replaying the saved hub session.
+      </p>
+    );
+  }
+  return (
+    <div className="turn">
+      <span className="who">hub</span>
+      <p className="chat-intro">
+        I coordinate this mesh. <span>Ask for work and I fan it out to analyst and verifier, in parallel when I can.
+        Anything that leaves the workspace waits at the boundary for your approval.</span>
+      </p>
+    </div>
+  );
+}
 
 function isA2ACall(part: EveMessagePart): part is EveToolPart {
   return part.type === "tool" && !part.hidden && part.name.startsWith("a2a_");
@@ -382,16 +369,13 @@ function MessageView({
     const text = message.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
     const status = message.metadata?.status;
     return (
-      <Message from="assistant" className="border-b border-line py-2 last:border-b-0">
-        <MessageAvatar className="size-[22px] border-0 bg-raise text-ink-2">
-          <User className="size-3.5" />
-        </MessageAvatar>
-        <MessageContent variant="flat" className={cn("gap-0.5", status === "submitted" && "opacity-70")}>
-          <span className="text-[12px] font-semibold text-ink-3">You</span>
-          <p className="max-w-[65ch] text-[13.5px] whitespace-pre-wrap">{text}</p>
-          {status === "failed" ? <span className="text-[12px] text-bad">Failed to send</span> : null}
-        </MessageContent>
-      </Message>
+      <div className="turn" data-pending={status === "submitted" ? "" : undefined}>
+        <span className="who">You</span>
+        <div className="min-w-0">
+          <p className="said">{text}</p>
+          {status === "failed" ? <p className="chat-error">Not sent. Try again.</p> : null}
+        </div>
+      </div>
     );
   }
 
@@ -425,15 +409,10 @@ function MessageView({
   });
 
   return (
-    <Message from="assistant" className="border-b border-line py-2 last:border-b-0">
-      <MessageAvatar className="size-[22px] border-0 bg-raise text-ink-2">
-        <Bot className="size-3.5" />
-      </MessageAvatar>
-      <MessageContent variant="flat" className="gap-1.5 text-[13.5px]">
-        <span className="text-[12px] font-semibold text-ink-3">hub</span>
-        {rendered}
-      </MessageContent>
-    </Message>
+    <div className="turn">
+      <span className="who">hub</span>
+      <div className="flex min-w-0 flex-col gap-2">{rendered}</div>
+    </div>
   );
 }
 
@@ -578,5 +557,21 @@ function FederationTask({
         ))}
       </TaskContent>
     </Task>
+  );
+}
+
+/** Inline stand-in for an open approval: the decision itself sits on the mesh, at the held hop. */
+function ApprovalPointer({ interaction }: { readonly interaction: Interaction }) {
+  const review = useContext(ReviewContext);
+  const title = interaction.request.title ?? interaction.request.prompt;
+  return (
+    <p className="pointer">
+      <span>
+        <b>Held at the boundary.</b> {title}
+      </span>
+      <button type="button" className="linkbtn" onClick={review}>
+        Review on the mesh
+      </button>
+    </p>
   );
 }

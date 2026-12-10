@@ -2,9 +2,8 @@
 
 import { APPROVE_OPTION_ID, DENY_OPTION_ID } from "eve/events";
 import { signInEnding, type Interaction } from "eve/react";
-import { track } from "@vercel/analytics";
-import { ArrowUpRight, Check, KeyRound, LoaderCircle, RotateCcw, ShieldAlert, ShieldCheck, ShieldX, X } from "lucide-react";
-import { useState, type CSSProperties } from "react";
+import { ArrowUpRight, Check, KeyRound, LoaderCircle, ShieldAlert, X } from "lucide-react";
+import { useState } from "react";
 
 import {
   Confirmation,
@@ -20,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
-import { JsonView, ProtocolBadge, studioButton, studioButtonSm } from "./ui";
+import { JsonView } from "./ui";
 
 type Answer = { interactionId: string; optionId?: string; text?: string };
 
@@ -166,7 +165,7 @@ export function ApprovalCard({
       variant="warning"
       role="group"
       aria-label={isApproval ? "Approval required" : "Question from the hub"}
-      className="animate-fade-in gap-0 rounded-xl border-warn/35 bg-gradient-to-b from-warn/[0.07] to-transparent p-3.5 text-foreground"
+      className="animate-fade-in gap-0 rounded-lg border-warn/35 bg-warn/[0.04] p-3.5 text-foreground"
     >
       <div className="flex items-start gap-2.5">
         <span className="mt-0.5 rounded-md bg-warn/15 p-1 text-warn">
@@ -263,217 +262,5 @@ export function ApprovalCard({
       ) : null}
       {error ? <p className="mt-2 text-[11.5px] text-bad">{error}</p> : null}
     </Confirmation>
-  );
-}
-
-export const GOVERNANCE_ID = "governance-approval";
-const GOVERNANCE_TITLE_ID = "governance-approval-title";
-
-/** Scrolls the cross-boundary approval card into view and moves focus to its heading. */
-export function focusGovernanceApproval(): void {
-  const card = document.getElementById(GOVERNANCE_ID);
-  if (!card) return;
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  card.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" });
-  document.getElementById(GOVERNANCE_TITLE_ID)?.focus({ preventScroll: true });
-}
-
-/** Inline stand-in for an open approval in the transcript: the decision itself lives in the card. */
-export function ApprovalPointer({ interaction }: { readonly interaction: Interaction }) {
-  const title = interaction.request.title ?? interaction.request.prompt;
-  return (
-    <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn px-2.5 py-1.5 text-[12.5px]">
-      <ShieldAlert className="size-3.5 shrink-0 text-warn" />
-      <span className="min-w-0 flex-1 truncate text-ink-2">
-        <span className="font-semibold text-warn">Held at ctx.ask.</span> {title}
-      </span>
-      <button type="button" onClick={focusGovernanceApproval} className={cn(studioButton, studioButtonSm)}>
-        Review approval
-      </button>
-    </div>
-  );
-}
-
-export type GovernanceState = "idle" | "held" | "fwd" | "denied";
-
-export function governanceStateOf(pending: Interaction | undefined, latest: Interaction | undefined): GovernanceState {
-  if (pending) return "held";
-  if (latest?.outcome === "accepted") return "fwd";
-  if (latest?.outcome === "declined") return "denied";
-  return "idle";
-}
-
-/** `a2a_ext_risk_auditor` -> `ext_risk_auditor`; the peer the gated hop is headed to. */
-function peerOf(interaction: Interaction | undefined): string | null {
-  const name = interaction?.call?.name;
-  return name ? name.replace(/^a2a_/, "") : null;
-}
-
-function tint(color: string, pct: number): CSSProperties {
-  const mix = `color-mix(in srgb, ${color} ${pct}%, transparent)`;
-  return { borderColor: color, backgroundImage: `linear-gradient(${mix}, ${mix})` };
-}
-
-/**
- * The cross-boundary governance card. When the hub raises a `ctx.ask` approval before a hop leaves
- * the workspace trust zone, this is where a person decides: Approve forwarding or Deny, answered
- * through eve's `respond` (the same mutation the inline card used). Settled decisions stay visible
- * until the next ask; with nothing pending it explains what will land here.
- */
-export function GovernanceApproval({
-  pending,
-  latest,
-  disabled,
-  onRespond,
-  onRunGoverned,
-}: {
-  readonly pending: Interaction | undefined;
-  readonly latest: Interaction | undefined;
-  readonly disabled: boolean;
-  readonly onRespond: (answers: readonly Answer[]) => Promise<unknown>;
-  readonly onRunGoverned: () => void;
-}) {
-  const [sending, setSending] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const state = governanceStateOf(pending, latest);
-  const subject = pending ?? latest;
-  const peer = peerOf(subject);
-
-  async function decide(optionId: string, decision: "approve" | "deny" | "other") {
-    if (!pending) return;
-    setSending(optionId);
-    setError(null);
-    try {
-      await onRespond([{ interactionId: pending.interactionId, optionId }]);
-      track("approval_decided", { decision, tool: pending.call?.name ?? null });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSending(null);
-    }
-  }
-
-  const color = state === "fwd" ? "var(--ok)" : state === "denied" ? "var(--deny)" : state === "held" ? "var(--warn)" : "var(--line-2)";
-  const Icon = state === "fwd" ? ShieldCheck : state === "denied" ? ShieldX : ShieldAlert;
-  const iconTone = state === "fwd" ? "text-ok" : state === "denied" ? "text-bad" : state === "held" ? "text-warn" : "text-ink-3";
-
-  const title =
-    state === "held"
-      ? `Forward your identity to ${peer ?? "an external peer"}?`
-      : state === "fwd"
-        ? `Forwarding approved${peer ? ` for ${peer}` : ""}`
-        : state === "denied"
-          ? `Forwarding denied${peer ? ` for ${peer}` : ""}`
-          : "No hop is waiting at the ctx.ask gate";
-
-  const options =
-    pending?.request.options && pending.request.options.length > 0
-      ? pending.request.options
-      : [
-          { id: APPROVE_OPTION_ID, label: "Approve forwarding", style: "primary" as const },
-          { id: DENY_OPTION_ID, label: "Deny", style: "danger" as const },
-        ];
-
-  return (
-    <section
-      id={GOVERNANCE_ID}
-      role="group"
-      aria-labelledby={GOVERNANCE_TITLE_ID}
-      className="scroll-mt-4 rounded-lg border bg-panel p-3 shadow-panel"
-      style={tint(color, state === "idle" ? 0 : 9)}
-    >
-      <div className="flex items-start gap-2.5">
-        <Icon className={cn("size-[30px] shrink-0", iconTone)} strokeWidth={1.6} aria-hidden />
-        <div className="min-w-0">
-          <h2 id={GOVERNANCE_TITLE_ID} tabIndex={-1} className="text-[15px] leading-tight font-semibold outline-none">
-            {title}
-          </h2>
-          <p className="mt-0.5 text-[13px] text-ink-2">
-            {state === "idle"
-              ? "Cross-boundary governance. Before any hop leaves the workspace trust zone, the hub asks with ctx.ask and the decision lands here."
-              : (subject?.request.title ? subject.request.prompt : null) ??
-                "The hub asked with ctx.ask before this hop leaves the workspace trust zone."}
-          </p>
-        </div>
-      </div>
-
-      {subject && state !== "idle" ? (
-        <dl className="mt-2.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[13px]">
-          {subject.call ? (
-            <>
-              <dt className="text-ink-3">Tool</dt>
-              <dd className="font-mono text-[12px] [overflow-wrap:anywhere]">{subject.call.name}</dd>
-            </>
-          ) : null}
-          {peer ? (
-            <>
-              <dt className="text-ink-3">Peer</dt>
-              <dd className="flex flex-wrap items-center gap-2">
-                {peer} <ProtocolBadge protocol="remote-eve" />
-              </dd>
-            </>
-          ) : null}
-          <dt className="text-ink-3">Principal</dt>
-          <dd>{state === "denied" ? "Withheld. Nothing left the trust zone." : "Your signed-in identity, forwarded over OIDC"}</dd>
-          <dt className="text-ink-3">Request</dt>
-          <dd className="[overflow-wrap:anywhere]">{subject.request.title ?? subject.request.prompt}</dd>
-        </dl>
-      ) : null}
-
-      {pending?.call?.input !== undefined ? (
-        <div className="mt-2">
-          <JsonView value={pending.call.input} label="Data that would leave the workspace" />
-        </div>
-      ) : null}
-
-      {state === "held" ? (
-        <div className="mt-2.5 flex flex-wrap gap-1.5">
-          {options.map((option) => {
-            const approve = option.style === "primary" || option.id === APPROVE_OPTION_ID;
-            const deny = option.style === "danger" || option.id === DENY_OPTION_ID;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                title={option.description}
-                disabled={disabled || sending !== null}
-                data-agent-confirm=""
-                onClick={() => void decide(option.id, approve ? "approve" : deny ? "deny" : "other")}
-                className={cn(
-                  studioButton,
-                  approve && "border-ok bg-ok text-on-ok hover:border-ok hover:bg-ok/90",
-                  deny && "border-bad text-bad",
-                )}
-              >
-                {sending === option.id ? <LoaderCircle className="animate-spin" /> : approve ? <Check /> : deny ? <X /> : null}
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      ) : state === "idle" ? (
-        <div className="mt-2.5">
-          <button type="button" disabled={disabled} onClick={onRunGoverned} className={cn(studioButton, studioButtonSm)}>
-            <ShieldAlert /> Try a governed delegation
-          </button>
-        </div>
-      ) : (
-        <p role="status" className={cn("mt-2 text-[13px] font-semibold", state === "fwd" ? "text-ok" : "text-bad")}>
-          {state === "fwd"
-            ? "Approved. The hop runs with your identity attached."
-            : "Denied. The hop was blocked at the gate and no identity left the trust zone."}
-        </p>
-      )}
-      {state !== "held" && state !== "idle" ? (
-        <p className="mt-1 inline-flex items-center gap-1.5 text-[12px] text-ink-3">
-          <RotateCcw className="size-3" /> The next ctx.ask from the hub replaces this decision.
-        </p>
-      ) : null}
-      {error ? (
-        <p role="alert" className="mt-2 text-[12.5px] text-bad">
-          {error}
-        </p>
-      ) : null}
-    </section>
   );
 }

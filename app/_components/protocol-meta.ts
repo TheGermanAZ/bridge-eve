@@ -3,50 +3,33 @@ import type { ProtocolKind } from "@/lib/contracts";
 
 export interface ProtocolMeta {
   readonly label: string;
-  /** CSS color (theme token) used for badges, traces and hop pulses. Follows the active finish. */
-  readonly color: string;
-  readonly description: string;
+  /** The wire the lane rides, as the envelope detail names it. */
+  readonly wire: string;
+  /** Strand gradient: the lane's two ribbon colours. Colour lives only in these strands. */
+  readonly a: string;
+  readonly b: string;
 }
 
 export const PROTOCOLS: readonly ProtocolKind[] = ["web", "acp", "mcp", "a2a", "remote-eve"];
 
-/** The protocol filter bar: every lane a hub hop can ride, Web excepted (it is the studio itself). */
+/** The protocol lanes in the top bar, after All. Web is the studio itself, so it has no lane. */
 export const FILTER_LANES: readonly ProtocolKind[] = ["a2a", "mcp", "acp", "remote-eve"];
 
 export const PROTOCOL_META: Record<ProtocolKind, ProtocolMeta> = {
-  web: {
-    label: "Web",
-    color: "var(--color-p-web)",
-    description: "Browser session over eve's HTTP session API",
-  },
-  acp: {
-    label: "ACP",
-    color: "var(--color-p-acp)",
-    description: "Agent Client Protocol over stdio (`eve acp`, e.g. Zed)",
-  },
-  mcp: {
-    label: "MCP",
-    color: "var(--color-p-mcp)",
-    description: "Model Context Protocol Streamable HTTP (Claude Code, Cursor)",
-  },
-  a2a: {
-    label: "A2A",
-    color: "var(--color-p-a2a)",
-    description: "Agent2Agent JSON-RPC with OIDC-forwarded principal",
-  },
-  "remote-eve": {
-    label: "Remote-Eve",
-    color: "var(--color-p-remote)",
-    description: "Native eve-to-eve remote session delegation",
-  },
+  web: { label: "Web", wire: "eve HTTP session", a: "#bcd0ff", b: "#a9a6fb" },
+  mcp: { label: "MCP", wire: "Streamable HTTP MCP", a: "#7f7dfc", b: "#c35cf0" },
+  acp: { label: "ACP", wire: "Agent Client Protocol", a: "#ff6a5a", b: "#ff9312" },
+  a2a: { label: "A2A", wire: "A2A v1.0 JSON-RPC", a: "#f44bcc", b: "#ff6fa6" },
+  "remote-eve": { label: "Remote-Eve", wire: "eve remote-agent protocol", a: "#533afd", b: "#7f7dfc" },
 };
 
 export function protocolMeta(protocol: string): ProtocolMeta {
   return (
     (PROTOCOL_META as Record<string, ProtocolMeta | undefined>)[protocol] ?? {
       label: protocol,
-      color: "var(--color-muted-foreground)",
-      description: protocol,
+      wire: protocol,
+      a: "#c4cfdc",
+      b: "#c4cfdc",
     }
   );
 }
