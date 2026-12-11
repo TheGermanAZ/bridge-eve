@@ -32,7 +32,8 @@ export interface MeshState {
 
 export interface MeshActions {
   readonly refresh: () => Promise<void>;
-  readonly registerPeer: (request: RegisterPeerRequest) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** On success, `peer` is the hub's stored record (slug and tool come from the Agent Card) when it decoded. */
+  readonly registerPeer: (request: RegisterPeerRequest) => Promise<{ ok: true; peer?: RegisteredPeer } | { ok: false; error: string }>;
   readonly removePeer: (slug: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   readonly envelopesPaused: boolean;
   readonly setEnvelopesPaused: (paused: boolean) => void;
@@ -258,7 +259,7 @@ export function useMesh(onNewEnvelopes: (envelopes: readonly ProtocolEnvelope[])
   const registerPeer = useCallback(
     (request: RegisterPeerRequest) =>
       register(request).then(
-        () => ({ ok: true as const }),
+        (decoded) => ({ ok: true as const, ...(Option.isSome(decoded) && { peer: decoded.value.peer }) }),
         (error: unknown) => ({ ok: false as const, error: messageOf(error) }),
       ),
     [register],

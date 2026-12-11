@@ -64,7 +64,7 @@ export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 export const MessageResponse = memo(
   ({ className, ...props }: MessageResponseProps) => (
     <Streamdown
-      className={cn("size-full text-[13px] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0", className)}
+      className={cn("w-full text-[13px] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0", className)}
       plugins={streamdownPlugins}
       {...props}
     />

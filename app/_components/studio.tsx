@@ -8,6 +8,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { BRIDGE_ROUTES, type ProtocolEnvelope, type ProtocolKind } from "@/lib/contracts";
 
 import { mountAgentBridge } from "../_lib/agent-bridge";
+import { approvalGranted } from "../_lib/approval";
+import { GOVERNED_PROMPT } from "../_lib/presets";
 import { ConnectDrawer, isConnectTab, type ConnectTab } from "./connect-drawer";
 import { EnvelopeLog, type HeldDetail } from "./envelope-log";
 import { HubChat, useHub } from "./hub-chat";
@@ -29,9 +31,6 @@ const SETTLED_MS = 4200;
 
 type Lane = ProtocolKind | "all";
 const LANES: readonly Lane[] = ["all", ...FILTER_LANES];
-
-const GOVERNED_PROMPT =
-  "Delegate a task across the trust boundary to an external A2A peer. Before any data leaves the workspace, ask me for approval with ctx.ask, showing exactly which peer, which tool, and which principal will be forwarded.";
 
 function reducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -163,7 +162,7 @@ export function Studio({ initialSessionId }: { readonly initialSessionId?: strin
     const latest = hub.latestApproval;
     if (!prev || !latest || latest.interactionId !== prev.id || latest.status !== "settled") return;
     lastPending.current = null;
-    setSettled({ edgeId: prev.edgeId, approved: latest.outcome === "accepted", at: Date.now() });
+    setSettled({ edgeId: prev.edgeId, approved: approvalGranted(latest), at: Date.now() });
     later(() => setSettled(null), SETTLED_MS);
   }, [pending, pendingEdge, hub.latestApproval, later]);
   useEffect(() => {

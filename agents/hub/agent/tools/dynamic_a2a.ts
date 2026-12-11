@@ -104,9 +104,9 @@ function toolFor(peer: PeerTarget) {
   const reachability = peer.status === "unreachable" ? " Its last probe failed, so it may be offline." : "";
   return defineTool({
     description:
-      `Delegate to the external A2A peer "${peer.name}" with one A2A v1.0 SendMessage. ` +
+      `Delegate to the external A2A peer "${peer.name}" (peer slug: ${peer.slug}) with one A2A v1.0 SendMessage. ` +
       `${peer.description} Skills: ${peer.skills || "none advertised"}.${reachability} ` +
-      "For anything carrying user data or internal figures, use governed_federation instead.",
+      `For anything carrying user data or internal figures, use governed_federation with peerSlug "${peer.slug}" instead.`,
     inputSchema,
     async execute(input, ctx) {
       const principalId = ctx.session.auth.current?.principalId ?? "unknown";

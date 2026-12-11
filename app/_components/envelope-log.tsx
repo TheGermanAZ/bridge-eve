@@ -4,6 +4,8 @@ import { Fragment, useEffect, useRef, type ReactNode } from "react";
 
 import type { ProtocolEnvelope } from "@/lib/contracts";
 
+import { holdDecision, holdOutcome } from "../_lib/approval";
+
 import { clockTime, protocolMeta, shortEnvelopeId } from "./protocol-meta";
 import { CopyButton, Swatch } from "./ui";
 
@@ -88,15 +90,7 @@ export function EnvelopeLog({
         const open = selectedId === e.envelopeId;
         const isHeld = heldIds.has(e.envelopeId);
         const wasHeld = e.status === "awaiting_approval" && !isHeld;
-        const outcome = wasHeld
-          ? allEnvelopes.find(
-              (x) =>
-                x.source === e.source &&
-                x.target === e.target &&
-                Date.parse(x.timestamp) >= Date.parse(e.timestamp) &&
-                x.status !== "awaiting_approval",
-            )
-          : undefined;
+        const outcome = wasHeld ? holdOutcome(e, allEnvelopes) : undefined;
         const notSent = e.status === "error" && e.latencyMs === 0;
         const right = isHeld ? (
           <span className="pill held">Held</span>
@@ -104,7 +98,7 @@ export function EnvelopeLog({
           <span className="pill err">{notSent ? "Not sent" : "Failed"}</span>
         ) : wasHeld ? (
           <span className="r">
-            {outcome ? `${outcome.status === "ok" ? "approved" : "denied"} ${clockTime(outcome.timestamp).slice(0, 5)}` : "answered"}
+            {outcome ? `${holdDecision(outcome)} ${clockTime(outcome.timestamp).slice(0, 5)}` : "answered"}
           </span>
         ) : (
           <span className="r">{fmtMs(e.latencyMs)}</span>

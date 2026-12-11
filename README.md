@@ -140,12 +140,57 @@ curl -X POST http://localhost:3000/eve/hub/v1/mesh/peers \
 curl http://localhost:3000/eve/hub/v1/mesh/topology | jq '.nodes[] | {id, kind, status}'
 ```
 
+### Offline demo
+
+One command runs the whole studio with no AI Gateway key, no Vercel link, and no network:
+
+```bash
+pnpm demo        # then open http://localhost:3104
+```
+
+`pnpm demo` sets `BRIDGE_MOCK_MODEL=1`, which swaps the hub, analyst, and verifier models for scripted offline ones (`lib/demo/`). Everything else is real: the analyst runs Python in its just-bash sandbox, the verifier calls `policy_check`, the hub parks on `ctx.ask`, and an approved hand-off sends an A2A v1.0 `SendMessage` over HTTP. The script also starts a local A2A peer, **Northwind FX Risk Desk**, on `http://127.0.0.1:3105`, and registers it. Mesh data lives in `.data/demo/` and is wiped on each start; pass `--keep` to keep it, or `--port` / `--peer-port` to move the servers. Without the flag, the models are unchanged.
+
+Walkthrough (the first start compiles for about a minute; wait for `bridge-eve offline demo is ready`):
+
+1. Open **http://localhost:3104**. The mesh shows four client lanes, the **Federation hub** labelled *offline demo model*, **analyst** and **verifier**, the registered **Northwind FX Risk Desk**, and the sample card, which is unreachable by design.
+2. In the hub chat, click the quick prompt **Run parallel analysis and compliance audit**. analyst and verifier light up together, and the reply opens with **Reconciled report**: EUR 1,250,000 exposure, 1-month VaR EUR 48,670, verifier *allow (risk 0)*.
+3. Click **Governed cross-boundary delegation** (or **Run a governed delegation** on the mesh). The run parks, and the mesh shows **Approve external delegation** with the peer's URL, the reason, *Verifier review, risk 0.15*, and **Read the N-char message**. Press **Y** (**Delegate**). The callout reads *Delegated to Northwind FX Risk Desk*, the chat shows **Merged answer** with an `NW-…` hedge quote, and the terminal logs `[demo-peer] SendMessage → Northwind FX Risk Desk`.
+4. Run the governed prompt again and press **N** (**Keep in workspace**). The callout reads *Kept in workspace. Nothing left.*, the chat says **Kept in the workspace**, the envelope log records *Delegation to Northwind FX Risk Desk not sent: denied.*, and the peer logs nothing.
+5. In the envelope log, press **1**–**5** to filter by protocol (All, A2A, MCP, ACP, Remote-Eve), **J**/**K** to move through hops and **Esc** to clear the selection, and click **Pause**, then **Resume**, to hold new hops.
+6. Click **Discover registered A2A capabilities**. The reply lists each peer's `a2a_<slug>` tool and skills.
+7. Click **Connect a client**. The **Zed over ACP**, **MCP clients**, and **A2A Agent Card** tabs show snippets for this server; **Copy URL** copies, **Esc** closes.
+8. In the Peers panel, paste `http://127.0.0.1:3105/research/agent-card.json` into **Register an external A2A peer** and click **Register peer**. *Contoso Market Research* joins the mesh as `a2a_contoso_market_research`. Click **Remove peer**, then **Confirm removing …**, to remove it.
+9. In a second terminal, `pnpm smoke:protocols --base-url http://localhost:3104` checks Agent Card discovery, MCP, and the topology against the running demo.
+
+Ctrl-C stops the app and the peer. Don't run `pnpm smoke:protocols --acp-handshake` while the demo runs: it starts its own `eve dev`, which refuses to share the app. `eve acp --url http://localhost:3104/eve/hub` reaches the hub over the eve HTTP channel, so its turns land in the Web lane.
+
+### Run against Claude with an Anthropic key
+
+With no AI Gateway key, the studio can call Anthropic directly. Put the key in `.env.local` (gitignored):
+
+```bash
+echo 'ANTHROPIC_API_KEY=sk-ant-…' >> .env.local
+pnpm live        # then open http://localhost:3104
+```
+
+`pnpm live` is `pnpm demo` on real models: the same local A2A peer (**Northwind FX Risk Desk** on `http://127.0.0.1:3105`, registered at startup), with mesh data in `.data/live/`. It reads `.env.local` and `.env`, and refuses to start without a model credential. `lib/models.ts` picks the backend for all three agents:
+
+| Set | Hub | analyst | verifier |
+| --- | --- | --- | --- |
+| `BRIDGE_MOCK_MODEL=1` | offline script | offline script | offline script |
+| `AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN` | `auto()` via AI Gateway | `anthropic/claude-sonnet-5.5` | `openai/gpt-6-luna` |
+| only `ANTHROPIC_API_KEY` | `claude-opus-5-5` | `claude-sonnet-5-5` | `claude-sonnet-5-5` |
+
+Override one agent's Anthropic model with `BRIDGE_ANTHROPIC_HUB_MODEL`, `BRIDGE_ANTHROPIC_ANALYST_MODEL`, or `BRIDGE_ANTHROPIC_VERIFIER_MODEL`. Compaction summarizes with each agent's own model, and Code Mode programs reach the specialists on theirs, so nothing else calls AI Gateway. The hub node on the mesh reads *claude-opus-5-5 via Anthropic API*.
+
+The offline walkthrough above works the same way, with Claude deciding: the parallel prompt runs analyst ∥ verifier in one Code Mode program, and the governed prompt parks on `ctx.ask` through `governed_federation` until you press **Y** (one A2A `SendMessage` to the peer, then a merged answer) or **N** (nothing sent). Replies, verifier findings, and risk scores vary from run to run, and each prompt costs a few model calls.
+
 ### Tests, evals, and protocol smoke
 
 | Command | What it checks | Needs keys? |
 | --- | --- | --- |
 | `pnpm typecheck` | `tsc --noEmit` (TypeScript 7) across app, lib, agents, scripts, and tests | No |
-| `pnpm test` | Vitest with `@effect/vitest` (`it.effect` / `it.live`): Agent Card normalization (Effect `Schema`, tagged errors), slug and tool-name rules, the A2A `SendMessage` envelope through a mocked `HttpClient` layer (retry, no-retry, and timeout classification), Schema contracts and the `toEveSchema` bridge, `MeshStoreService` over local, in-memory, and failing `DocumentBackendService` layers, `Semaphore`-guarded concurrent writes, and the `Graph.directed` topology | No |
+| `pnpm test` | Vitest with `@effect/vitest` (`it.effect` / `it.live`): Agent Card normalization (Effect `Schema`, tagged errors), slug and tool-name rules, the A2A `SendMessage` envelope through a mocked `HttpClient` layer (retry, no-retry, and timeout classification), Schema contracts and the `toEveSchema` bridge, `MeshStoreService` over local, in-memory, and failing `DocumentBackendService` layers, `Semaphore`-guarded concurrent writes, the `Graph.directed` topology, and the offline demo (scripted hub plans against the real `policy_check`, the analyst's Python in just-bash, and the demo A2A peer through the hub's A2A client) | No |
 | `pnpm build` / `pnpm run build:eve` | `next build` for the dashboard and workspace mounts; `eve build` for hub, analyst, and verifier | No |
 | `pnpm exec eve info --agent <hub\|analyst\|verifier>` | Discovery diagnostics and compiled tool schemas for one agent | No |
 | `pnpm exec eve eval --agent hub` | Hub evals (below). Starts its own local hub server | No |
@@ -210,6 +255,10 @@ Then point Zed at the deployment (`bridge-eve-hub-deployed` in `docs/zed-acp-con
 | `BRIDGE_DEMO_TOKEN` | Bearer accepted by the hub's eve channel for demo callers |
 | `BRIDGE_ANALYST_URL`, `BRIDGE_VERIFIER_URL` | Explicit workspace-peer transport outside Vercel |
 | `BRIDGE_EVE_LIVE_EVALS` | `1` runs the live eval against a real model |
+| `BRIDGE_MOCK_MODEL` | `1` runs the hub, analyst, and verifier on the scripted offline models (`pnpm demo` sets it) |
+| `ANTHROPIC_API_KEY` | Without AI Gateway credentials, run all three agents on Anthropic directly (`pnpm live`) |
+| `BRIDGE_ANTHROPIC_<AGENT>_MODEL` | Anthropic model ID for `HUB`, `ANALYST`, or `VERIFIER` in that mode |
+| `BRIDGE_DEMO_PEER_PORT` | Port for the `pnpm demo` A2A peer (default `3105`) |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | Deployment Protection bypass for ACP, evals, and smoke tests |
 
 ---
@@ -241,7 +290,7 @@ The Protocol Mesh dashboard (`app/`) is a Next.js app that deploys with the agen
 | Generative UI | `@json-render/shadcn` renders the Mesh Governance & Protocol Health Card. Inline ```` ```json-render ```` fences render the same way. |
 | Analytics | `@vercel/analytics` events `peer_registered` and `protocol_connect_copied`, plus `@vercel/speed-insights`. |
 
-**Test totals:** 101 Vitest tests across 4 test files, including `tests/frontend-ui.test.ts`.
+**Test totals:** 141 Vitest tests across 6 test files, including `tests/frontend-ui.test.ts` and `tests/models.test.ts`.
 
 **Podman hosts:** prefix local `eve` commands with `EVE_DOCKER_PATH=/nonexistent/docker` (`eve build`,
 `eve eval`, `eve info`), and for `pnpm smoke:protocols` too, since it runs `eve acp --help`.

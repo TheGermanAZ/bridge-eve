@@ -27,33 +27,12 @@ import {
   ToolOutput,
 } from "@/components/ai-elements/tool";
 
+import { isApprovalRequest } from "../_lib/approval";
+import { CHAT_PRESETS } from "../_lib/presets";
 import { extractJsonRenderSpecs } from "../_lib/gen-ui";
 import { ApprovalCard } from "./approval-card";
 import { GenUiRenderer } from "./gen-ui-renderer";
 
-export const CHAT_PRESETS: readonly { id: string; label: string; prompt: string; hint: string }[] = [
-  {
-    id: "parallel",
-    label: "Run parallel analysis and compliance audit",
-    hint: "analyst and verifier",
-    prompt:
-      "Run a parallel analysis and compliance audit: delegate the data analysis to the analyst over A2A (Code Mode) and, at the same time, ask the verifier over A2A to audit the result for compliance. Forward my principal on both hops, then reconcile the two answers into one report with the envelope ids you used.",
-  },
-  {
-    id: "discover",
-    label: "Discover registered A2A capabilities",
-    hint: "reads Agent Cards",
-    prompt:
-      "Discover every registered A2A peer in the mesh. For each one, read its Agent Card and list its generated a2a_<slug> tool, its skills, and whether it is reachable right now.",
-  },
-  {
-    id: "governed",
-    label: "Governed cross-boundary delegation",
-    hint: "asks via ctx.ask",
-    prompt:
-      "Delegate a task across the trust boundary to an external A2A peer. Before any data leaves the workspace, ask me for approval with ctx.ask, showing exactly which peer, which tool, and which principal will be forwarded.",
-  },
-];
 
 function setSessionParam(sessionId: string | undefined) {
   const url = new URL(window.location.href);
@@ -66,7 +45,7 @@ function setSessionParam(sessionId: string | undefined) {
 }
 
 function isOpenApproval(interaction: Interaction): boolean {
-  return interaction.status === "open" && interaction.request.kind === "approval";
+  return interaction.status === "open" && isApprovalRequest(interaction.request);
 }
 
 /** Every approval ctx.ask in the transcript, oldest first, inline or attached to a tool call. */
@@ -74,8 +53,8 @@ function approvalsIn(messages: readonly EveMessage[]): Interaction[] {
   const found: Interaction[] = [];
   for (const message of messages) {
     for (const part of message.parts) {
-      if (part.type === "interaction" && part.request.kind === "approval") found.push(part);
-      if (part.type === "tool" && part.interaction?.request.kind === "approval") found.push(part.interaction);
+      if (part.type === "interaction" && isApprovalRequest(part.request)) found.push(part);
+      if (part.type === "tool" && part.interaction && isApprovalRequest(part.interaction.request)) found.push(part.interaction);
     }
   }
   return found;
@@ -158,8 +137,8 @@ export function useHub({
     }
   }
   const strayInteractions = openInteractions(agent.view).filter((i) => !renderedInteractionIds.has(i.interactionId));
-  const strayApprovals = strayInteractions.filter((i) => i.request.kind === "approval") as unknown as Interaction[];
-  const strayOthers = strayInteractions.filter((i) => i.request.kind !== "approval") as unknown as Interaction[];
+  const strayApprovals = strayInteractions.filter((i) => isApprovalRequest(i.request)) as unknown as Interaction[];
+  const strayOthers = strayInteractions.filter((i) => !isApprovalRequest(i.request)) as unknown as Interaction[];
 
   const approvals = [...approvalsIn(agent.messages), ...strayApprovals];
   const pendingApproval = approvals.find(isOpenApproval);
@@ -455,7 +434,10 @@ function PartView({
         <ApprovalCard interaction={part} disabled={disabled} onRespond={onRespond} />
       );
     case "tool":
-      return part.hidden ? null : <ToolCall part={part} disabled={disabled} onRespond={onRespond} />;
+      // eve's task plumbing (eve__task_wait, eve__task_cancel) says nothing the transcript doesn't.
+      return part.hidden || part.name.startsWith("eve__task_") ? null : (
+        <ToolCall part={part} disabled={disabled} onRespond={onRespond} />
+      );
   }
 }
 

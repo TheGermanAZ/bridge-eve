@@ -110,6 +110,13 @@ export const MeshTopologySchema = Schema.Struct({
   nodes: Schema.Array(TopologyNodeSchema),
   edges: Schema.Array(TopologyEdgeSchema),
   peers: Schema.Array(RegisteredPeerSchema),
+  /**
+   * Which model the hub runs on: absent or `gateway` for AI Gateway, `offline-demo` under
+   * `pnpm demo`, `anthropic` when it calls Anthropic directly (only `ANTHROPIC_API_KEY` set).
+   */
+  hubModel: Schema.optionalKey(Schema.Literals(["gateway", "offline-demo", "anthropic"])),
+  /** The hub's native model ID when `hubModel` is `anthropic`, such as `claude-opus-5-5`. */
+  hubModelId: Schema.optionalKey(Schema.String),
 });
 export type MeshTopology = typeof MeshTopologySchema.Type;
 

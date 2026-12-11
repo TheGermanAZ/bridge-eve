@@ -17,7 +17,7 @@ export interface PeerPreset {
   readonly blurb: string;
 }
 
-type Result = { ok: true } | { ok: false; error: string };
+type Result = { ok: true; peer?: RegisteredPeer } | { ok: false; error: string };
 
 function isExternal(peer: RegisteredPeer): boolean {
   return peer.status !== "local-built-in";
@@ -50,8 +50,8 @@ export function PeerRegistry({
   const [notice, setNotice] = useState<string | null>(null);
   const urlInput = useRef<HTMLInputElement>(null);
 
-  const derivedSlug = name.trim() ? slugifyPeerName(name.trim()) : url.trim() ? slugFromUrl(url.trim()) : "";
-  const previewTool = derivedSlug ? toolNameForSlug(derivedSlug) : null;
+  // With a display name the slug is known now; otherwise the hub takes it from the Agent Card's name.
+  const previewTool = name.trim() ? toolNameForSlug(slugifyPeerName(name.trim())) : null;
 
   useEffect(() => {
     if (!notice) return;
@@ -65,8 +65,9 @@ export function PeerRegistry({
     const result = await registerPeer(request);
     setPending(null);
     if (result.ok) {
-      const slug = request.slug ?? slugFromUrl(request.url);
-      setNotice(`Registered ${request.name ?? slug}. The hub read its Agent Card and exposes ${toolNameForSlug(slug)}.`);
+      const slug = result.peer?.slug ?? request.slug ?? slugFromUrl(request.url);
+      const label = result.peer?.card.name ?? request.name ?? slug;
+      setNotice(`Registered ${label}. The hub read its Agent Card and exposes ${result.peer?.generatedToolName ?? toolNameForSlug(slug)}.`);
       onExpand(slug);
       return true;
     }
@@ -161,6 +162,10 @@ export function PeerRegistry({
           {previewTool ? (
             <>
               The hub will expose this peer as <code>{previewTool}</code>.
+            </>
+          ) : url.trim() ? (
+            <>
+              The hub reads the Agent Card and names the tool after it, as <code>a2a_&lt;card name&gt;</code>.
             </>
           ) : (
             <>
